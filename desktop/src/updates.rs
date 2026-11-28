@@ -612,9 +612,17 @@ pub(crate) fn finish_after_exit(clean: bool) {
             .install(bytes)
             .map_err(|error| error.to_string())
     });
-    if let Err(error) = result {
-        write_diagnostic(format_args!("updates: install failed: {error}"));
-        explain_deferred_update();
+    match result {
+        Ok(()) => {
+            // Exit immediately once the installer has been spawned so drop
+            // handlers and late cleanup cannot keep Aether.exe alive while
+            // NSIS runs its pre-install checks and extracts the new binary.
+            std::process::exit(0);
+        }
+        Err(error) => {
+            write_diagnostic(format_args!("updates: install failed: {error}"));
+            explain_deferred_update();
+        }
     }
 }
 

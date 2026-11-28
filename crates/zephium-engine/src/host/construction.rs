@@ -1581,28 +1581,222 @@ impl EngineHost {
             let mod_str = crate::current_glance_mod();
             let glance_js = format!(
                 r#"(function(){{
+try{{
 if(window.__aetherGlanceInstalled)return;
 window.__aetherGlanceInstalled=true;
 window.__aetherGlanceMod={mod_str:?};
-window.addEventListener("click",function(e){{
-  if(e.button!==0||e.defaultPrevented)return;
-  var m=window.__aetherGlanceMod||"alt";
-  if(m==="off")return;
-  var ok=(m==="alt"&&e.altKey&&!e.ctrlKey&&!e.shiftKey&&!e.metaKey)
-    ||(m==="ctrl"&&e.ctrlKey&&!e.altKey&&!e.shiftKey&&!e.metaKey)
-    ||(m==="shift"&&e.shiftKey&&!e.altKey&&!e.ctrlKey&&!e.metaKey);
-  if(!ok)return;
-  var el=e.target;
-  while(el&&el.nodeType===1&&el.tagName!=="A")el=el.parentElement;
-  if(!el||!el.href)return;
+var origOpen=window.open;
+var origPushState=history.pushState;
+var origReplaceState=history.replaceState;
+var trapUntil=0;
+var originUrl="";
+var inSynthetic=false;
+var revertTimer=0;
+function toHttpUrl(raw){{
+  if(!raw||typeof raw!=="string")return null;
   try{{
-    var u=new URL(el.href,location.href);
-    if(u.protocol!=="http:"&&u.protocol!=="https:")return;
+    var u=new URL(raw,location.href);
+    if(u.protocol==="http:"||u.protocol==="https:")return u.href;
+  }}catch(_){{}}
+  return null;
+}}
+function openGlance(url){{
+  try{{origOpen.call(window,url,"_blank","popup,width=917,height=617");}}catch(_){{}}
+}}
+function isTrapActive(){{
+  return trapUntil>0&&performance.now()<=trapUntil;
+}}
+function disarmTrap(){{
+  trapUntil=0;
+}}
+try{{
+  history.pushState=function(state,title,url){{
+    var active=isTrapActive();
+    var resolved=active&&url!=null?toHttpUrl(String(url)):null;
+    if(active&&resolved&&resolved!==originUrl){{
+      disarmTrap();
+      var res=origPushState.apply(this,arguments);
+      openGlance(resolved);
+      if(revertTimer)clearTimeout(revertTimer);
+      revertTimer=setTimeout(function(){{
+        revertTimer=0;
+        try{{history.back();}}catch(_){{}}
+      }},0);
+      return res;
+    }}
+    return origPushState.apply(this,arguments);
+  }};
+  history.replaceState=function(state,title,url){{
+    var active=isTrapActive();
+    var resolved=active&&url!=null?toHttpUrl(String(url)):null;
+    if(active&&resolved&&resolved!==originUrl){{
+      disarmTrap();
+      openGlance(resolved);
+      return;
+    }}
+    return origReplaceState.apply(this,arguments);
+  }};
+  window.open=function(url){{
+    if(isTrapActive()){{
+      var resolved=toHttpUrl(url!=null?String(url):"");
+      if(resolved&&resolved!==originUrl){{
+        disarmTrap();
+        openGlance(resolved);
+        return null;
+      }}
+    }}
+    return origOpen.apply(this,arguments);
+  }};
+  if(window.navigation&&typeof window.navigation.addEventListener==="function"){{
+    window.navigation.addEventListener("navigate",function(ev){{
+      if(!isTrapActive())return;
+      if(!ev||ev.navigationType==="traverse")return;
+      var dest=ev.destination&&ev.destination.url;
+      var resolved=toHttpUrl(dest);
+      if(resolved&&resolved!==originUrl){{
+        disarmTrap();
+        if(ev.cancelable){{
+          try{{ev.preventDefault();}}catch(_){{}}
+        }}
+        openGlance(resolved);
+      }}
+    }});
+  }}
+}}catch(_){{}}
+function getPath(e){{
+  if(e.composedPath){{
+    try{{return e.composedPath();}}catch(_){{}}
+  }}
+  var out=[];
+  var n=e.target;
+  while(n){{out.push(n);n=n.parentNode;}}
+  return out;
+}}
+window.addEventListener("click",function(e){{
+  try{{
+    if(inSynthetic)return;
+    if(e.button!==0||e.defaultPrevented)return;
+    var m=window.__aetherGlanceMod||"alt";
+    if(m==="off")return;
+    var ok=(m==="alt"&&e.altKey&&!e.ctrlKey&&!e.shiftKey&&!e.metaKey)
+      ||(m==="ctrl"&&e.ctrlKey&&!e.altKey&&!e.shiftKey&&!e.metaKey)
+      ||(m==="shift"&&e.shiftKey&&!e.altKey&&!e.ctrlKey&&!e.metaKey);
+    if(!ok)return;
+    var path=getPath(e);
+    var startEl=null;
+    for(var i=0;i<path.length;i++){{
+      if(path[i]&&path[i].nodeType===1){{startEl=path[i];break;}}
+    }}
+    if(!startEl)return;
+    for(var i=0;i<path.length;i++){{
+      var n=path[i];
+      if(!n||n.nodeType!==1)continue;
+      var tag=n.tagName?n.tagName.toUpperCase():"";
+      if(tag==="A"){{
+        var rawHref=typeof n.href==="string"?n.href:(n.getAttribute?n.getAttribute("href"):null);
+        var u=toHttpUrl(rawHref);
+        if(u){{
+          e.preventDefault();
+          e.stopPropagation();
+          e.stopImmediatePropagation();
+          openGlance(u);
+          return;
+        }}
+      }}
+    }}
+    var roleLink=null;
+    var dataEl=null;
+    var articleEl=null;
+    var insideButton=false;
+    for(var i=0;i<path.length;i++){{
+      var n=path[i];
+      if(!n||n.nodeType!==1)continue;
+      var tag=n.tagName?n.tagName.toUpperCase():"";
+      if(tag==="INPUT"||tag==="TEXTAREA"||tag==="SELECT"||tag==="OPTION"||tag==="VIDEO"||tag==="AUDIO"||n.isContentEditable){{
+        return;
+      }}
+      var role=n.getAttribute?n.getAttribute("role"):null;
+      if(tag==="BUTTON"||role==="button")insideButton=true;
+      if(!roleLink&&role==="link")roleLink=n;
+      if(!dataEl&&(!roleLink||n===roleLink)&&n.getAttribute&&(n.getAttribute("data-href")||n.getAttribute("data-url")))dataEl=n;
+      if(!articleEl&&tag==="ARTICLE")articleEl=n;
+    }}
+    if(dataEl){{
+      var dUrl=toHttpUrl(dataEl.getAttribute("data-href")||dataEl.getAttribute("data-url"));
+      if(dUrl){{
+        e.preventDefault();
+        e.stopPropagation();
+        e.stopImmediatePropagation();
+        openGlance(dUrl);
+        return;
+      }}
+    }}
+    if(roleLink){{
+      var rlLinks=roleLink.querySelectorAll('a[href*="/status/"]');
+      var rlUnique=null;
+      var rlMulti=false;
+      for(var j=0;j<rlLinks.length;j++){{
+        var ru=toHttpUrl(rlLinks[j].href);
+        if(ru){{
+          if(!rlUnique)rlUnique=ru;
+          else if(rlUnique!==ru){{rlMulti=true;break;}}
+        }}
+      }}
+      if(rlUnique&&!rlMulti){{
+        e.preventDefault();
+        e.stopPropagation();
+        e.stopImmediatePropagation();
+        openGlance(rlUnique);
+        return;
+      }}
+    }}else if(articleEl&&!insideButton){{
+      var times=articleEl.querySelectorAll('a[href*="/status/"] time');
+      for(var k=0;k<times.length;k++){{
+        var tl=times[k].closest("a[href]");
+        if(tl&&!tl.closest('[role="link"]')){{
+          var tu=toHttpUrl(tl.href);
+          if(tu){{
+            e.preventDefault();
+            e.stopPropagation();
+            e.stopImmediatePropagation();
+            openGlance(tu);
+            return;
+          }}
+        }}
+      }}
+    }}
     e.preventDefault();
     e.stopPropagation();
-    window.open(u.href,"_blank","popup,width=917,height=617");
+    e.stopImmediatePropagation();
+    originUrl=location.href;
+    trapUntil=performance.now()+500;
+    inSynthetic=true;
+    try{{
+      var synth=new MouseEvent("click",{{
+        bubbles:true,
+        cancelable:true,
+        composed:true,
+        view:window,
+        detail:e.detail||1,
+        screenX:e.screenX,
+        screenY:e.screenY,
+        clientX:e.clientX,
+        clientY:e.clientY,
+        button:0,
+        buttons:0,
+        altKey:false,
+        ctrlKey:false,
+        shiftKey:false,
+        metaKey:false
+      }});
+      startEl.dispatchEvent(synth);
+    }}catch(_){{
+    }}finally{{
+      inSynthetic=false;
+    }}
   }}catch(_){{}}
 }},true);
+}}catch(_){{}}
 }})();"#
             );
             builder = builder.with_initialization_script_for_main_only(&glance_js, false);

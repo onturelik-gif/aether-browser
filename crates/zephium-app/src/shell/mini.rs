@@ -66,6 +66,17 @@ fn notify_mini_fullscreen(window: WindowId, active: bool) {
     }
 }
 
+type MiniVisibilityHandler = Box<dyn Fn(WindowId, bool) + Send + Sync>;
+
+static MINI_VISIBILITY_HANDLER: std::sync::OnceLock<MiniVisibilityHandler> =
+    std::sync::OnceLock::new();
+
+fn notify_mini_visibility(window: WindowId, visible: bool) {
+    if let Some(handler) = MINI_VISIBILITY_HANDLER.get() {
+        handler(window, visible);
+    }
+}
+
 #[derive(Debug)]
 pub(super) struct MiniWindow {
     /// The space the page joins when it opens in the main window, if the
@@ -78,6 +89,9 @@ pub(super) struct MiniWindow {
     pinned: bool,
     /// The page inside this mini/Glance window is currently in element fullscreen.
     fullscreen: std::cell::Cell<bool>,
+    /// Temporarily hidden because the main window switched away from Glance's
+    /// parent tab; re-shown when returning to that parent tab.
+    hidden: std::cell::Cell<bool>,
     /// The page takes the keyboard once its view is laid out, so a window
     /// that opens can be scrolled and typed into at once.
     focus_pending: std::cell::Cell<bool>,
@@ -114,6 +128,43 @@ impl Shell {
         handler: impl Fn(WindowId, bool) + Send + Sync + 'static,
     ) {
         let _ = MINI_FULLSCREEN_HANDLER.set(Box::new(handler));
+    }
+
+    /// Registers the desktop callback that temporarily hides or re-shows a
+    /// mini/Glance native window when switching away from or back to Glance's
+    /// parent tab.
+    pub fn set_mini_visibility_handler(
+        handler: impl Fn(WindowId, bool) + Send + Sync + 'static,
+    ) {
+        let _ = MINI_VISIBILITY_HANDLER.set(Box::new(handler));
+    }
+
+    /// Keeps an active Glance popup bound to its parent tab: hides the native
+    /// Glance window when the main window switches to a different tab, and
+    /// re-shows it when the user returns to Glance's parent tab.
+    pub(super) fn sync_glance_visibility_for_active(&self, active_id: ItemId) {
+        let Some((glance_window, parent_id)) = self.glance else {
+            return;
+        };
+        let Some(mini) = self.mini.windows.get(&glance_window) else {
+            return;
+        };
+        if mini.page == active_id {
+            return;
+        }
+        if active_id != parent_id {
+            if !mini.hidden.replace(true) {
+                if mini.fullscreen.replace(false) {
+                    let _ = self.engine.exit_fullscreen(mini.page);
+                    if self.fills_host_window() {
+                        notify_mini_fullscreen(glance_window, false);
+                    }
+                }
+                notify_mini_visibility(glance_window, false);
+            }
+        } else if mini.hidden.replace(false) {
+            notify_mini_visibility(glance_window, true);
+        }
     }
 
     /// Handles element fullscreen changes for a page hosted in a mini/Glance
@@ -405,6 +456,7 @@ impl Shell {
                 attached: false,
                 pinned,
                 fullscreen: std::cell::Cell::new(false),
+                hidden: std::cell::Cell::new(false),
                 focus_pending: std::cell::Cell::new(true),
             },
         );
@@ -448,8 +500,12 @@ impl Shell {
         };
         mini.attached = true;
         let page = mini.page;
+        let already_hidden = mini.hidden.get();
         if let Some(win) = self.windows.get_mut(window) {
             win.size = size;
+        }
+        if already_hidden {
+            notify_mini_visibility(window, false);
         }
         self.project_mini(window);
         let _ = self.relayout_mini(window);
@@ -608,6 +664,31 @@ impl Shell {
         };
         match action {
             crate::MiniAction::Close => self.close_mini(window),
+            crate::MiniAction::FocusLost => {
+                let Some((glance_window, parent_id)) = self.glance else {
+                    return operation_result(
+                        OperationOutcome::NoOp,
+                        OperationReason::StateUnchanged,
+                    );
+                };
+                if glance_window != window {
+                    return operation_result(
+                        OperationOutcome::NoOp,
+                        OperationReason::StateUnchanged,
+                    );
+                }
+                let is_hidden = self
+                    .mini
+                    .windows
+                    .get(&window)
+                    .is_some_and(|mini| mini.hidden.get());
+                let active_tab = self.windows.focused().and_then(|main| main.active);
+                if !is_hidden && active_tab == Some(parent_id) {
+                    self.close_mini(window)
+                } else {
+                    operation_result(OperationOutcome::NoOp, OperationReason::StateUnchanged)
+                }
+            }
             crate::MiniAction::OpenInMain => self.open_mini_in_main(window, None),
             crate::MiniAction::SplitInMain => self.open_mini_in_split(window),
             crate::MiniAction::OpenInSpace(space) => self.open_mini_in_main(window, Some(space)),

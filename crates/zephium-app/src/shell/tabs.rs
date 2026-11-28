@@ -345,6 +345,13 @@ impl Shell {
         if !self.item_in_focused_scope(id) || self.is_lone_new_tab(id) {
             return NativeWork::default();
         }
+        // If the closed tab owns an active Glance popup (visible or hidden),
+        // close and destroy Glance cleanly so zero ghost audio survives.
+        if let Some((glance_window, parent_id)) = self.glance {
+            if parent_id == id {
+                let _ = self.close_mini(glance_window);
+            }
+        }
         // A stand-in New Tab leaves nothing worth reopening.
         let stand_in = self.is_new_tab_stand_in(id);
         self.forget_removed_tab_state(id);
@@ -597,6 +604,11 @@ impl Shell {
         if self.item_in_focused_scope(id) {
             let _ = self.close(id);
             return;
+        }
+        if let Some((glance_window, parent_id)) = self.glance {
+            if parent_id == id {
+                let _ = self.close_mini(glance_window);
+            }
         }
         self.forget_removed_tab_state(id);
         let affected = self

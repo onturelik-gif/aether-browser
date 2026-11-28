@@ -90,7 +90,8 @@
         "displayLanguageSelector": false,
         "installerIcon": "icons/icon.ico",
         "sidebarImage": "icons/nsis-sidebar.bmp",
-        "headerImage": "icons/nsis-header.bmp"
+        "headerImage": "icons/nsis-header.bmp",
+        "installerHooks": "./installer/hooks.nsh"
       }
     },
     "macOS": {

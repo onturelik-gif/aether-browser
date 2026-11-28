@@ -77,24 +77,9 @@ impl Shell {
         {
             self.end_content_fullscreen();
         }
-        // Switching tabs in the main window while Glance is open dismisses
-        // Glance cleanly so its WebView2 is muted and destroyed instead of
-        // lingering behind the main window playing ghost audio.
-        if let Some((glance_window, _)) = self.glance {
-            if self
-                .mini
-                .windows
-                .get(&glance_window)
-                .is_some_and(|mini| mini.page != id)
-            {
-                if let Some(queue) = &self.self_queue {
-                    let _ = queue.try_push(Command::Mini {
-                        window: glance_window,
-                        action: crate::MiniAction::Close,
-                    });
-                }
-            }
-        }
+        // Keep Glance bound to its parent tab: temporarily hide it when
+        // switching to another tab and re-show it when returning to its parent.
+        self.sync_glance_visibility_for_active(id);
     }
 
     /// The closing page's view goes with it; nothing is left to exit.

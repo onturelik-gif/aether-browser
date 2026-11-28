@@ -333,6 +333,43 @@ pub(crate) fn install(
     zephium_app::Shell::set_mini_fullscreen_handler(move |window, active| {
         set_fullscreen(&handle, window, active);
     });
+    let vis_handle = app.clone();
+    zephium_app::Shell::set_mini_visibility_handler(move |window, visible| {
+        set_visibility(&vis_handle, window, visible);
+    });
+}
+
+/// Temporarily hides or re-shows a mini/Glance window (for example when the
+/// user switches away from or back to Glance's parent tab).
+fn set_visibility(app: &tauri::AppHandle, window_id: u64, visible: bool) {
+    let handle = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        let Some(window) = handle.get_webview_window(&label(window_id)) else {
+            return;
+        };
+        if visible {
+            // Refresh the focus-loss grace period before showing so transient
+            // focus flicker while re-showing Glance never false-dismisses it.
+            shown_at()
+                .get_or_insert_with(Default::default)
+                .insert(window_id, Instant::now());
+            let pinned = views()
+                .as_ref()
+                .and_then(|map| map.get(&window_id))
+                .is_some_and(|(_, pinned)| *pinned);
+            if pinned {
+                let _ = window.set_always_on_top(true);
+                let _ = window.set_visible_on_all_workspaces(true);
+            }
+            let _ = window.show();
+            let _ = window.set_focus();
+            shown_at()
+                .get_or_insert_with(Default::default)
+                .insert(window_id, Instant::now());
+        } else {
+            let _ = window.hide();
+        }
+    });
 }
 
 /// Transitions a mini/Glance window into or out of OS fullscreen when a page
@@ -581,12 +618,17 @@ fn build(app: &tauri::AppHandle, opened: MiniOpenedView) -> bool {
                 });
             }
             // Moving to this window puts the launcher away. Clicking back onto
-            // the main browser window dismisses Glance, just like Zen Glance.
+            // the same parent tab dismisses Glance, while clicking a different
+            // tab hides Glance and keeps it bound to its parent tab.
             tauri::WindowEvent::Focused(focused) => {
                 if let Some(panel) = app.try_state::<crate::overlay::Overlay>() {
                     panel.focus_changed();
                 }
-                if !focused && !shutdown_started(app) && !is_fullscreen(id) {
+                if !focused
+                    && !shutdown_started(app)
+                    && !is_fullscreen(id)
+                    && events.is_visible().unwrap_or(false)
+                {
                     let past_grace = shown_at()
                         .as_ref()
                         .and_then(|map| map.get(&id))
@@ -595,17 +637,31 @@ fn build(app: &tauri::AppHandle, opened: MiniOpenedView) -> bool {
                         let app_handle = app.clone();
                         let glance_label = self::label(id);
                         std::thread::spawn(move || {
-                            // Brief settle so focus moving to a child WebView2
-                            // inside Glance never triggers a false dismiss.
-                            std::thread::sleep(Duration::from_millis(55));
+                            // Settle 120ms so a tab-click in "main" updates the
+                            // active tab (and hides Glance) before checking
+                            // whether to dismiss on a same-tab outside click.
+                            std::thread::sleep(Duration::from_millis(120));
                             let check_handle = app_handle.clone();
                             let _ = app_handle.run_on_main_thread(move || {
                                 if shutdown_started(&check_handle) || is_fullscreen(id) {
                                     return;
                                 }
-                                let still_focused = check_handle
-                                    .get_webview_window(&glance_label)
-                                    .is_some_and(|w| w.is_focused().unwrap_or(false));
+                                let still_past_grace = shown_at()
+                                    .as_ref()
+                                    .and_then(|map| map.get(&id))
+                                    .is_some_and(|at| at.elapsed() >= FOCUS_DISMISS_GRACE);
+                                if !still_past_grace {
+                                    return;
+                                }
+                                let Some(glance_win) =
+                                    check_handle.get_webview_window(&glance_label)
+                                else {
+                                    return;
+                                };
+                                if !glance_win.is_visible().unwrap_or(false) {
+                                    return;
+                                }
+                                let still_focused = glance_win.is_focused().unwrap_or(false);
                                 let main_focused = check_handle
                                     .get_webview_window("main")
                                     .is_some_and(|m| m.is_focused().unwrap_or(false));
@@ -613,7 +669,7 @@ fn build(app: &tauri::AppHandle, opened: MiniOpenedView) -> bool {
                                     if let Some(shell) = check_handle.try_state::<Handle>() {
                                         let _ = shell.dispatch(Command::Mini {
                                             window: id,
-                                            action: MiniAction::Close,
+                                            action: MiniAction::FocusLost,
                                         });
                                     }
                                 }

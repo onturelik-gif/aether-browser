@@ -280,6 +280,11 @@ pub enum MiniAction {
     KeepOnTop(Option<bool>),
     /// The native window could not be built, so the page opens as a tab.
     Unbuilt,
+    /// The native mini/Glance window lost focus to the main browser window.
+    /// For Glance, closes it only when the main window is still on its parent
+    /// tab; switching to another tab keeps Glance alive and hidden for its
+    /// parent tab.
+    FocusLost,
 }
 
 /// What the person chose for a page's request to open another application
