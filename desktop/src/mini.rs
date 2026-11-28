@@ -41,6 +41,15 @@ static VIEWS: Mutex<Option<HashMap<u64, (MiniView, bool)>>> = Mutex::new(None);
 /// When each mini window was shown via `mini_ready`, used for the startup
 /// focus grace period before auto-dismissing Glance on outside click.
 static SHOWN_AT: Mutex<Option<HashMap<u64, Instant>>> = Mutex::new(None);
+/// Previous outer position and inner size of a mini/Glance window while a
+/// page inside it is in element fullscreen (e.g. a fullscreen video).
+#[derive(Clone, Copy, Debug)]
+struct FullscreenRestore {
+    position: Option<tauri::PhysicalPosition<i32>>,
+    size: Option<tauri::PhysicalSize<u32>>,
+}
+
+static FULLSCREEN: Mutex<Option<HashMap<u64, FullscreenRestore>>> = Mutex::new(None);
 /// Grace period after showing a Glance window before focus loss to the main
 /// window auto-closes it.
 const FOCUS_DISMISS_GRACE: Duration = Duration::from_millis(350);
@@ -55,6 +64,18 @@ fn shown_at() -> MutexGuard<'static, Option<HashMap<u64, Instant>>> {
     SHOWN_AT
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+fn fullscreen_map() -> MutexGuard<'static, Option<HashMap<u64, FullscreenRestore>>> {
+    FULLSCREEN
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+fn is_fullscreen(window: u64) -> bool {
+    fullscreen_map()
+        .as_ref()
+        .is_some_and(|map| map.contains_key(&window))
 }
 
 pub(crate) fn label(window: u64) -> String {
@@ -308,6 +329,96 @@ pub(crate) fn install(
         #[cfg(target_os = "windows")]
         runtime,
     });
+    let handle = app.clone();
+    zephium_app::Shell::set_mini_fullscreen_handler(move |window, active| {
+        set_fullscreen(&handle, window, active);
+    });
+}
+
+/// Transitions a mini/Glance window into or out of OS fullscreen when a page
+/// inside it (such as a video player) enters or exits element fullscreen,
+/// preserving exact Glance geometry and focus on exit.
+fn set_fullscreen(app: &tauri::AppHandle, window_id: u64, active: bool) {
+    let handle = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        let Some(window) = handle.get_webview_window(&label(window_id)) else {
+            if !active {
+                if let Some(map) = fullscreen_map().as_mut() {
+                    map.remove(&window_id);
+                }
+            }
+            return;
+        };
+        if active {
+            {
+                let mut map = fullscreen_map();
+                let map = map.get_or_insert_with(Default::default);
+                if map.contains_key(&window_id) {
+                    return;
+                }
+                map.insert(
+                    window_id,
+                    FullscreenRestore {
+                        position: window.outer_position().ok(),
+                        size: window.inner_size().ok(),
+                    },
+                );
+            }
+            if crate::platform::set_window_fullscreen(&window, true).is_err() {
+                crate::write_diagnostic(format_args!(
+                    "mini: window {window_id} could not enter fullscreen"
+                ));
+            }
+            let _ = window.set_focus();
+            if let (Some(size), Some(shell)) = (content_size(&window), handle.try_state::<Handle>())
+            {
+                let _ = shell.dispatch(Command::MiniResized {
+                    window: window_id,
+                    size,
+                });
+            }
+        } else if let Some(restore) = fullscreen_map()
+            .as_mut()
+            .and_then(|map| map.remove(&window_id))
+        {
+            // Refresh the focus-loss grace period before leaving fullscreen so
+            // any transient focus flicker while shrinking back never dismisses
+            // Glance.
+            shown_at()
+                .get_or_insert_with(Default::default)
+                .insert(window_id, Instant::now());
+            if crate::platform::set_window_fullscreen(&window, false).is_err() {
+                crate::write_diagnostic(format_args!(
+                    "mini: window {window_id} could not leave fullscreen"
+                ));
+            }
+            if let Some(size) = restore.size {
+                let _ = window.set_size(size);
+            }
+            if let Some(position) = restore.position {
+                let _ = window.set_position(position);
+            }
+            let pinned = views()
+                .as_ref()
+                .and_then(|map| map.get(&window_id))
+                .is_some_and(|(_, pinned)| *pinned);
+            if pinned {
+                let _ = window.set_always_on_top(true);
+                let _ = window.set_visible_on_all_workspaces(true);
+            }
+            shown_at()
+                .get_or_insert_with(Default::default)
+                .insert(window_id, Instant::now());
+            let _ = window.set_focus();
+            if let (Some(size), Some(shell)) = (content_size(&window), handle.try_state::<Handle>())
+            {
+                let _ = shell.dispatch(Command::MiniResized {
+                    window: window_id,
+                    size,
+                });
+            }
+        }
+    });
 }
 
 /// Builds the native window for a mini window the shell opened. A window
@@ -463,13 +574,19 @@ fn build(app: &tauri::AppHandle, opened: MiniOpenedView) -> bool {
                     action: MiniAction::Close,
                 });
             }
+            tauri::WindowEvent::Destroyed if !shutdown_started(app) => {
+                let _ = shell.dispatch(Command::Mini {
+                    window: id,
+                    action: MiniAction::Close,
+                });
+            }
             // Moving to this window puts the launcher away. Clicking back onto
             // the main browser window dismisses Glance, just like Zen Glance.
             tauri::WindowEvent::Focused(focused) => {
                 if let Some(panel) = app.try_state::<crate::overlay::Overlay>() {
                     panel.focus_changed();
                 }
-                if !focused && !shutdown_started(app) {
+                if !focused && !shutdown_started(app) && !is_fullscreen(id) {
                     let past_grace = shown_at()
                         .as_ref()
                         .and_then(|map| map.get(&id))
@@ -483,7 +600,7 @@ fn build(app: &tauri::AppHandle, opened: MiniOpenedView) -> bool {
                             std::thread::sleep(Duration::from_millis(55));
                             let check_handle = app_handle.clone();
                             let _ = app_handle.run_on_main_thread(move || {
-                                if shutdown_started(&check_handle) {
+                                if shutdown_started(&check_handle) || is_fullscreen(id) {
                                     return;
                                 }
                                 let still_focused = check_handle
@@ -642,6 +759,9 @@ pub(crate) fn close(app: &tauri::AppHandle, closed: MiniClosedView) {
     if let Some(map) = shown_at().as_mut() {
         map.remove(&closed.window);
     }
+    if let Some(map) = fullscreen_map().as_mut() {
+        map.remove(&closed.window);
+    }
     if let Some(reloads) = RELOADS
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -788,6 +908,14 @@ pub(crate) fn mini_ready(caller: WebviewWindow, shell: State<'_, Handle>) -> boo
     let (Some(window), Some(size)) = (window_of(caller.label()), content_size(&caller)) else {
         return false;
     };
+    let pinned = views()
+        .as_ref()
+        .and_then(|map| map.get(&window))
+        .is_some_and(|(_, pinned)| *pinned);
+    if pinned {
+        let _ = caller.set_always_on_top(true);
+        let _ = caller.set_visible_on_all_workspaces(true);
+    }
     let _ = caller.show();
     let _ = caller.set_focus();
     shown_at()

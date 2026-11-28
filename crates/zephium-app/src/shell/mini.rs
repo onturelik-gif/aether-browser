@@ -55,6 +55,17 @@ pub const MINI_WINDOW_MIN_SIZE: Size = Size {
 /// A reported size beyond this is not a window anyone made.
 const MINI_WINDOW_MAX_EDGE: f64 = 16_384.0;
 
+type MiniFullscreenHandler = Box<dyn Fn(WindowId, bool) + Send + Sync>;
+
+static MINI_FULLSCREEN_HANDLER: std::sync::OnceLock<MiniFullscreenHandler> =
+    std::sync::OnceLock::new();
+
+fn notify_mini_fullscreen(window: WindowId, active: bool) {
+    if let Some(handler) = MINI_FULLSCREEN_HANDLER.get() {
+        handler(window, active);
+    }
+}
+
 #[derive(Debug)]
 pub(super) struct MiniWindow {
     /// The space the page joins when it opens in the main window, if the
@@ -65,6 +76,8 @@ pub(super) struct MiniWindow {
     pub(super) attached: bool,
     /// Kept above other applications' windows, as the person asked.
     pinned: bool,
+    /// The page inside this mini/Glance window is currently in element fullscreen.
+    fullscreen: std::cell::Cell<bool>,
     /// The page takes the keyboard once its view is laid out, so a window
     /// that opens can be scrolled and typed into at once.
     focus_pending: std::cell::Cell<bool>,
@@ -94,6 +107,74 @@ pub fn admitted_mini_size(size: Size) -> Option<Size> {
 }
 
 impl Shell {
+    /// Registers the desktop callback that transitions a mini/Glance native
+    /// window into and out of OS fullscreen when a page inside it enters or
+    /// exits element fullscreen (e.g. a video player).
+    pub fn set_mini_fullscreen_handler(
+        handler: impl Fn(WindowId, bool) + Send + Sync + 'static,
+    ) {
+        let _ = MINI_FULLSCREEN_HANDLER.set(Box::new(handler));
+    }
+
+    /// Handles element fullscreen changes for a page hosted in a mini/Glance
+    /// window so videos inside Glance can enter true fullscreen and return
+    /// seamlessly to the Glance bubble on exit.
+    pub(super) fn on_mini_fullscreen_changed(
+        &mut self,
+        window: WindowId,
+        id: ItemId,
+        active: bool,
+    ) {
+        let (Some(mini), Some(win)) = (self.mini.windows.get(&window), self.windows.get(window))
+        else {
+            if active {
+                let _ = self.engine.exit_fullscreen(id);
+            }
+            return;
+        };
+        if active {
+            let admitted = mini.attached
+                && self.blocker.native_policy_available(win.profile)
+                && self.items.tab(id).is_some_and(|tab| {
+                    tab.has_view() && tab.content == zephium_core::item::TabContent::Web
+                });
+            if !admitted {
+                let _ = self.engine.exit_fullscreen(id);
+                return;
+            }
+            if !mini.fullscreen.replace(true) {
+                if self.fills_host_window() {
+                    notify_mini_fullscreen(window, true);
+                }
+                let _ = self.relayout_mini(window);
+            }
+        } else if mini.fullscreen.replace(false) {
+            if self.fills_host_window() {
+                notify_mini_fullscreen(window, false);
+            }
+            let _ = self.relayout_mini(window);
+        }
+    }
+
+    /// Clears fullscreen state when a mini/Glance page's view is discarded,
+    /// crashed, or closed.
+    pub(super) fn forget_mini_fullscreen(&self, id: ItemId) {
+        let Some(window) = self.mini_window_of(id) else {
+            return;
+        };
+        if self
+            .mini
+            .windows
+            .get(&window)
+            .is_some_and(|mini| mini.fullscreen.replace(false))
+        {
+            if self.fills_host_window() {
+                notify_mini_fullscreen(window, false);
+            }
+            let _ = self.relayout_mini(window);
+        }
+    }
+
     /// The mini window showing `id`, if one does.
     pub(super) fn mini_window_of(&self, id: ItemId) -> Option<WindowId> {
         self.mini
@@ -323,6 +404,7 @@ impl Shell {
                 page,
                 attached: false,
                 pinned,
+                fullscreen: std::cell::Cell::new(false),
                 focus_pending: std::cell::Cell::new(true),
             },
         );
@@ -391,7 +473,7 @@ impl Shell {
         let Some(mini) = self.mini.windows.get(&window) else {
             return;
         };
-        if mini.attached {
+        if mini.attached && !mini.fullscreen.get() {
             self.mini.size = Some(size);
         }
         if let Some(win) = self.windows.get_mut(window) {
@@ -421,7 +503,11 @@ impl Shell {
             self.items.tab(*id).is_some_and(TabState::has_view)
                 && self.blocker.native_policy_available(win.profile)
         });
-        let region = mini_page_region(win.size);
+        let region = if mini.fullscreen.get() && self.fills_host_window() {
+            Rect::new(0.0, 0.0, win.size.width.max(0.0), win.size.height.max(0.0))
+        } else {
+            mini_page_region(win.size)
+        };
         let dispatch = match page {
             Some(id) => self
                 .engine
@@ -605,15 +691,33 @@ impl Shell {
         let Some(mini) = self.mini.windows.remove(&window) else {
             return operation_result(OperationOutcome::Rejected, OperationReason::InvalidScope);
         };
+        if mini.fullscreen.replace(false) {
+            let _ = self.engine.exit_fullscreen(mini.page);
+            if self.fills_host_window() {
+                notify_mini_fullscreen(window, false);
+            }
+        }
+        // Mute immediately before teardown so no audio can leak if native
+        // WebView2 retirement is asynchronous or retained by an active download.
+        let _ = self.engine.set_muted(mini.page, true);
+        self.silence_tab_audio(mini.page);
+        self.forget_content_fullscreen(mini.page);
         self.windows.remove(window);
         // The page is ended before the stage that holds it is released, so
         // its view goes back to the main window's keeping, never with the
         // native window.
         let mut native = NativeWork::default();
+        let mut closed_view = false;
         if self.items.tab(mini.page).is_some() {
             self.forget_mini_page(mini.page);
             let effects = self.items.remove(mini.page);
+            closed_view = effects
+                .iter()
+                .any(|effect| matches!(effect, Effect::Close { id } if *id == mini.page));
             native = self.commit(effects);
+        }
+        if !closed_view {
+            native.record(self.engine.close(mini.page));
         }
         let _ = self.engine.release_window(window);
         (self.emit)(Projection::MiniClosed(zephium_ipc::MiniClosedView {
@@ -755,7 +859,14 @@ impl Shell {
         if self.glance.is_some_and(|(w, _)| w == window) {
             self.glance = None;
         }
-        self.mini.windows.remove(&window);
+        if let Some(mini) = self.mini.windows.remove(&window) {
+            if mini.fullscreen.replace(false) {
+                let _ = self.engine.exit_fullscreen(id);
+                if self.fills_host_window() {
+                    notify_mini_fullscreen(window, false);
+                }
+            }
+        }
         self.windows.remove(window);
         // The page leaves the mini window's stage before the main window's
         // layout takes it, both on the native thread in this order.
@@ -865,7 +976,14 @@ impl Shell {
         if !self.items.move_tab_to_root(id, today, before) {
             return operation_result(OperationOutcome::Rejected, OperationReason::InvalidScope);
         }
-        self.mini.windows.remove(&window);
+        if let Some(mini) = self.mini.windows.remove(&window) {
+            if mini.fullscreen.replace(false) {
+                let _ = self.engine.exit_fullscreen(id);
+                if self.fills_host_window() {
+                    notify_mini_fullscreen(window, false);
+                }
+            }
+        }
         self.windows.remove(window);
         let _ = self.engine.release_window(window);
         let disposition = if let Some(partner_id) = partner.filter(|p| *p != id) {

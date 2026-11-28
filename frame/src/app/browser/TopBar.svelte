@@ -811,11 +811,11 @@
           type="button"
           class="topbar-update-pill"
           disabled={updateBusy}
-          title="Yeni Aether sürümünü kur ve yeniden başlat"
+          title="Güncelleme hazır — sessizce kurmak ve Aether'i yeniden başlatmak için tıklayın"
           onclick={() => void updates.relaunch()}
         >
           <Icon icon={RefreshIcon} size={13} />
-          <span>{updateBusy ? "Güncelleniyor…" : "Güncelle"}</span>
+          <span>{updateBusy ? "Güncelleniyor…" : "Yeniden başlat ve güncelle"}</span>
         </button>
       {/if}
       <div class="topbar-pinned-wrap">

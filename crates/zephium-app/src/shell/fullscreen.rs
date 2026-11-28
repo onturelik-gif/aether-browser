@@ -13,6 +13,10 @@ pub(super) struct ContentFullscreen {
 
 impl Shell {
     pub(super) fn on_fullscreen_changed(&mut self, id: ItemId, active: bool) {
+        if let Some(mini_window) = self.mini_window_of(id) {
+            self.on_mini_fullscreen_changed(mini_window, id, active);
+            return;
+        }
         if active {
             let window = self.windows.focused().map(|window| window.id);
             let Some(window) = window.filter(|_| self.content_fullscreen_admits(id)) else {
@@ -73,6 +77,24 @@ impl Shell {
         {
             self.end_content_fullscreen();
         }
+        // Switching tabs in the main window while Glance is open dismisses
+        // Glance cleanly so its WebView2 is muted and destroyed instead of
+        // lingering behind the main window playing ghost audio.
+        if let Some((glance_window, _)) = self.glance {
+            if self
+                .mini
+                .windows
+                .get(&glance_window)
+                .is_some_and(|mini| mini.page != id)
+            {
+                if let Some(queue) = &self.self_queue {
+                    let _ = queue.try_push(Command::Mini {
+                        window: glance_window,
+                        action: crate::MiniAction::Close,
+                    });
+                }
+            }
+        }
     }
 
     /// The closing page's view goes with it; nothing is left to exit.
@@ -84,6 +106,7 @@ impl Shell {
         {
             self.content_fullscreen.set(None);
         }
+        self.forget_mini_fullscreen(id);
     }
 
     /// The page that fills the whole window, where the engine presents
@@ -98,7 +121,7 @@ impl Shell {
         fill
     }
 
-    fn fills_host_window(&self) -> bool {
+    pub(super) fn fills_host_window(&self) -> bool {
         self.engine.fullscreen_presentation() == FullscreenPresentation::FillHostWindow
     }
 

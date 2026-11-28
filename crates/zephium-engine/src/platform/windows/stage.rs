@@ -524,6 +524,14 @@ impl Stage {
                 .difference(&next_visible)
                 .copied()
                 .collect::<Vec<_>>();
+            let incoming_ready = !next_visible.is_empty()
+                && next_visible.iter().all(|id| {
+                    s.ready.contains(id)
+                        && s.views
+                            .get(id)
+                            .is_some_and(|view| view.presentation_permit.load(Ordering::Acquire))
+                });
+            let sync_immediately = incoming_ready && !hide_now.is_empty() && s.slide.is_none();
             let changed = s
                 .visible
                 .symmetric_difference(&next_visible)
@@ -541,15 +549,25 @@ impl Stage {
             s.tree = tree;
             s.visible = next_visible;
             s.revision = s.revision.wrapping_add(1);
-            hide_now
+            (hide_now, incoming_ready, sync_immediately)
         };
-        // Preserve the old no-flash invariant: obsolete panes are hidden in
-        // this call; positioning/showing the latest panes is coalesced.
-        hide_views(&self.state, &hide_now);
+        let (hide_now, incoming_ready, sync_immediately) = hide_now;
+        // When switching to an unloaded tab or hiding the stage altogether,
+        // hide obsolete panes immediately so stale content never lingers under
+        // updated chrome. When every incoming pane is already resident & ready,
+        // keep outgoing panes visible until `sync()` shows the incoming panes
+        // on top of them, eliminating the 1-frame dark chrome flash.
+        if !incoming_ready {
+            hide_views(&self.state, &hide_now);
+        }
         if let Some(transition) = self.state.borrow().fullscreen_transition.clone() {
             transition.layout_changed();
         }
-        schedule_sync(&self.state);
+        if sync_immediately {
+            sync(&self.state);
+        } else {
+            schedule_sync(&self.state);
+        }
         true
     }
 
@@ -1699,13 +1717,13 @@ fn sync(state: &Rc<RefCell<State>>) {
             .collect::<Vec<_>>()
     };
 
-    // Hide first so a replacement pane can never reveal the old tab's last
-    // frame. `apply` normally did this synchronously; this also retries any
-    // failed controller-visibility transition.
-    for placement in placements.iter().filter(|placement| !placement.show) {
+    // Show and raise incoming/staying-visible panes FIRST, then hide outgoing
+    // panes. Hiding before showing leaves a 1-frame flash of the dark chrome
+    // background between tabs on Windows.
+    for placement in placements.iter().filter(|placement| placement.show) {
         apply_native_placement(state, placement);
     }
-    for placement in placements.iter().filter(|placement| placement.show) {
+    for placement in placements.iter().filter(|placement| !placement.show) {
         apply_native_placement(state, placement);
     }
     // A displaced page is clipped to the stage, so what slides out of it
@@ -2055,7 +2073,8 @@ fn apply_native_placement(state: &Rc<RefCell<State>>, placement: &NativePlacemen
     }
     if placement.delta.rounded && placement.radius == 0 {
         // A fullscreen page is square: drop the region rather than round by zero.
-        if unsafe { SetWindowRgn(placement.container, None, true) } == 0 {
+        let redraw = applied.window_visible == Some(true);
+        if unsafe { SetWindowRgn(placement.container, None, redraw) } == 0 {
             failed = true;
         } else {
             applied.rounded = Some((width, height, 0));
@@ -2075,9 +2094,10 @@ fn apply_native_placement(state: &Rc<RefCell<State>>, placement: &NativePlacemen
                 placement.radius,
             )
         };
+        let redraw = applied.window_visible == Some(true);
         if region.0.is_null() {
             failed = true;
-        } else if unsafe { SetWindowRgn(placement.container, Some(region), true) } == 0 {
+        } else if unsafe { SetWindowRgn(placement.container, Some(region), redraw) } == 0 {
             // The system owns the region only when SetWindowRgn succeeds.
             let _ = unsafe { DeleteObject(region.into()) };
             failed = true;
@@ -2169,6 +2189,21 @@ fn apply_native_placement(state: &Rc<RefCell<State>>, placement: &NativePlacemen
             let _ = unsafe { ShowWindow(placement.container, SW_HIDE) };
             applied.window_visible = Some(false);
         } else if applied.controller_visible == Some(true) && placement.delta.window_visibility {
+            // Stack the incoming view above any outgoing sibling before
+            // revealing it so the swap covers the old tab seamlessly before
+            // the old tab is hidden. `settle_card` restores chrome on top when
+            // a floating sidebar card or popover is open.
+            let _ = unsafe {
+                SetWindowPos(
+                    placement.container,
+                    Some(HWND_TOP),
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE,
+                )
+            };
             let _ = unsafe { ShowWindow(placement.container, SW_SHOWNA) };
             applied.window_visible = Some(true);
             raise_cover(state, placement.id);

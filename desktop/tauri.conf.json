@@ -115,7 +115,10 @@
       "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEIwNUU1QjIzMEI1NzdBRkYKUldUL2VsY0xJMXRlc0hrQXVqeksxTGxiOS9wbE1xcEhMQmpZa01zbGVzS0ppT3IxNHhDQXRYbVQK",
       "endpoints": [
         "https://github.com/onturelik-gif/aether-browser/releases/latest/download/latest.json"
-      ]
+      ],
+      "windows": {
+        "installMode": "quiet"
+      }
     }
   }
 }

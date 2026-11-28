@@ -4,8 +4,8 @@
   import * as tabDrag from "$session/tab-drag.svelte";
   import DragMark from "$shared/ui/DragMark";
   import EssentialTile from "./EssentialTile.svelte";
-  import type { SidebarEntry } from "$features/tabs";
-  import type { TabView } from "$shared/ipc/bindings";
+  import type { SidebarEntry } from "$features/tabs/lib/sidebar-model";
+  import { commands, type TabView } from "$shared/ipc/bindings";
 
   let {
     entries,
@@ -49,6 +49,8 @@
     y: number;
     active: boolean;
     overSlot: number | null;
+    targetEl: HTMLElement | null;
+    pointerId: number;
   } | null>(null);
   let swallowClick = false;
 
@@ -86,7 +88,7 @@
     for (const tab of favoriteTabs) {
       const key = tabKey(tab);
       const idx = slotMap[key];
-      if (Number.isInteger(idx) && idx >= 0 && idx < out.length && out[idx] === null) {
+      if (typeof idx === "number" && Number.isInteger(idx) && idx >= 0 && idx < out.length && out[idx] === null) {
         out[idx] = tab;
         placed.add(tab.id);
       }
@@ -123,9 +125,17 @@
     return Number.isInteger(n) && n >= 0 ? n : null;
   }
 
+  function releaseDragCapture(state: typeof dragState) {
+    if (!state?.active) return;
+    try {
+      if (state.targetEl?.hasPointerCapture?.(state.pointerId)) {
+        state.targetEl.releasePointerCapture(state.pointerId);
+      }
+    } catch {}
+  }
+
   function onTilePointerDown(e: PointerEvent, tab: TabView, slotIdx: number) {
     if (e.button !== 0) return;
-    (e.currentTarget as HTMLElement)?.setPointerCapture?.(e.pointerId);
     dragState = {
       key: tabKey(tab),
       tab,
@@ -136,14 +146,26 @@
       y: e.clientY,
       active: false,
       overSlot: slotIdx,
+      targetEl: (e.currentTarget as HTMLElement | null) ?? null,
+      pointerId: e.pointerId,
     };
   }
 
   function onTilePointerMove(e: PointerEvent) {
     if (!dragState) return;
+    if ((e.buttons & 1) === 0) {
+      releaseDragCapture(dragState);
+      dragState = null;
+      return;
+    }
     const dx = e.clientX - dragState.startX;
     const dy = e.clientY - dragState.startY;
-    if (!dragState.active && Math.hypot(dx, dy) < 6) return;
+    if (!dragState.active) {
+      if (Math.hypot(dx, dy) < 6) return;
+      try {
+        dragState.targetEl?.setPointerCapture?.(dragState.pointerId);
+      } catch {}
+    }
     const over = slotAtPoint(e.clientX, e.clientY);
     dragState = {
       ...dragState,
@@ -157,6 +179,7 @@
   function onTilePointerUp(e: PointerEvent) {
     const cur = dragState;
     dragState = null;
+    releaseDragCapture(cur);
     if (!cur || !cur.active) return;
 
     swallowClick = true;
@@ -185,7 +208,9 @@
   }
 
   function onTilePointerCancel() {
+    const cur = dragState;
     dragState = null;
+    releaseDragCapture(cur);
   }
 
   function handleSelect(id: string) {
@@ -221,6 +246,16 @@
             onpointermove={onTilePointerMove}
             onpointerup={onTilePointerUp}
             onpointercancel={onTilePointerCancel}
+            onmousedown={(e) => {
+              if (e.button === 1) e.preventDefault();
+            }}
+            onmouseup={(e) => {
+              if (e.button === 1) {
+                e.preventDefault();
+                if (tab.url) void commands.runCommand(`bookmark.newTab=${tab.url}`).catch(() => {});
+                else onSelect(tab.id);
+              }
+            }}
           >
             <EssentialTile
               {tab}
