@@ -599,12 +599,14 @@ pub(crate) fn finish_after_exit(clean: bool) {
     let Some((mut parked, _path)) = lock(&INSTALL_AFTER_EXIT).take() else {
         return;
     };
+    // Session work was already saved before `stage()` ran, and the NSIS
+    // pre-install hook cleanly terminates any lingering WebView2 / Aether
+    // processes. Do not abort the update just because the 2-second Windows
+    // observer tail deadline expired (`clean == false`).
     if !clean {
         write_diagnostic(format_args!(
-            "updates: installation cancelled after unclean shutdown"
+            "updates: proceeding with staged install despite unclean observer tail"
         ));
-        explain_deferred_update();
-        return;
     }
     let result = parked.artifact.verified_bytes().and_then(|bytes| {
         parked
@@ -629,11 +631,11 @@ pub(crate) fn finish_after_exit(clean: bool) {
 #[cfg(target_os = "windows")]
 fn explain_deferred_update() {
     rfd::MessageDialog::new()
-        .set_title(menu_text::label("Zephium update postponed"))
+        .set_title(menu_text::label("Aether update postponed"))
         .set_level(rfd::MessageLevel::Warning)
         .set_description(menu_text::message(
             "native_update_postponed_message",
-            "Zephium could not finish the update safely. The downloaded update has been kept. Open Zephium again to retry from Settings → About.",
+            "Aether could not finish the update safely. The downloaded update has been kept. Open Aether again to retry from Settings → About.",
         ))
         .set_buttons(rfd::MessageButtons::Ok)
         .show();
@@ -739,7 +741,7 @@ mod tests {
             .split("/// Opens the system")
             .next()
             .unwrap();
-        assert!(dialog.contains(".set_title(menu_text::label(\"Zephium update postponed\"))"));
+        assert!(dialog.contains(".set_title(menu_text::label(\"Aether update postponed\"))"));
         assert!(dialog.contains(".set_description(menu_text::message("));
         assert!(dialog.contains("\"native_update_postponed_message\""));
     }
