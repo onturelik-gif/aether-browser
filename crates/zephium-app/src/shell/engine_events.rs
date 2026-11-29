@@ -407,9 +407,9 @@ impl Shell {
             EngineEvent::NativeTabOpened {
                 id,
                 child,
-                foreground: _,
+                foreground,
                 adoption,
-            } => self.adopt_linked_native_tab(id, child, false, adoption),
+            } => self.adopt_linked_native_tab(id, child, foreground, adoption),
             EngineEvent::NativeTabCloseRequested { id } => self.close_owned_native_tab(id),
             EngineEvent::MediaReturnRequested { id } => self.return_to_media(id),
             EngineEvent::PageOpenBlocked { id, url } => {

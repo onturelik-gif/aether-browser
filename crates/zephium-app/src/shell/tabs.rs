@@ -1058,9 +1058,8 @@ impl Shell {
         if let Some(next) = next {
             self.items.move_tab_to_root(id, today, Some(next));
         }
-        // Open linked / middle-clicked tabs in the background so the user stays
-        // on the current page until they click the new tab.
-        let fx = self.items.navigate(id, url);
+        let mut fx = self.focus_tab(id);
+        fx.extend(self.items.navigate(id, url));
         self.commit(fx);
         (self.emit)(Projection::UiCommand(format!(
             "tab.lineage={source}:{id}"
