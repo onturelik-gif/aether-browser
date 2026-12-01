@@ -271,6 +271,9 @@ impl Shell {
         for opener in self.native_openers.values_mut() {
             opener.activate_when_presentable = false;
         }
+        if self.last_linked_child.is_some_and(|(src, _)| src != id) {
+            self.last_linked_child = None;
+        }
         self.end_content_fullscreen_unless(id);
         let Some(win) = self.windows.focused_mut() else {
             return Vec::new();
@@ -908,6 +911,20 @@ impl Shell {
         mutation_result(native)
     }
 
+    fn linked_insert_anchor(&self, source: ItemId, placement: Placement) -> Option<ItemId> {
+        let siblings = self.items.roots(placement);
+        let anchor = self
+            .last_linked_child
+            .filter(|(src, last)| *src == source && siblings.contains(last))
+            .map(|(_, last)| last)
+            .unwrap_or(source);
+        siblings
+            .iter()
+            .position(|id| *id == anchor)
+            .and_then(|index| siblings.get(index + 1))
+            .copied()
+    }
+
     pub(super) fn adopt_linked_native_tab(
         &mut self,
         source: ItemId,
@@ -959,13 +976,11 @@ impl Shell {
             space,
             section: SpaceSection::Today,
         };
-        let siblings = self.items.roots(placement);
-        let next = siblings
-            .iter()
-            .position(|id| *id == source)
-            .and_then(|index| siblings.get(index + 1))
-            .copied();
+        let next = self.linked_insert_anchor(source, placement);
         self.items.move_tab_to_root(child, placement, next);
+        if !foreground {
+            self.last_linked_child = Some((source, child));
+        }
         let fx = if foreground {
             self.focus_tab(child)
         } else {

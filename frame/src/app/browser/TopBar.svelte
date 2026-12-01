@@ -1558,10 +1558,12 @@
     display: flex;
     align-items: center;
     gap: 6px;
+    box-sizing: border-box;
     height: 32px;
+    width: 185px;
     min-width: 38px;
-    max-width: 215px;
-    flex: 1 1 180px;
+    max-width: 185px;
+    flex: 0 1 185px;
     overflow: hidden;
     padding: 0 6px 0 8px;
     border: 0;

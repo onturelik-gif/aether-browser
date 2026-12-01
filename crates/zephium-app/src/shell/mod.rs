@@ -345,6 +345,7 @@ pub struct Shell {
     /// The page a find is running in, so its results and its end go there.
     find_target: Option<ItemId>,
     native_openers: std::collections::HashMap<ItemId, NativeOpener>,
+    last_linked_child: Option<(ItemId, ItemId)>,
     #[cfg(debug_assertions)]
     bootstrap_started: Option<std::time::Instant>,
     persistence: PersistenceState,
@@ -610,6 +611,7 @@ impl Shell {
             pending_external: Vec::new(),
             find_target: None,
             native_openers: std::collections::HashMap::new(),
+            last_linked_child: None,
             #[cfg(debug_assertions)]
             bootstrap_started: None,
             persistence: PersistenceState::default(),
