@@ -105,6 +105,11 @@
     // The native content stage is suppressed while this browser-owned modal
     // is active. Keep chrome shortcuts from mutating tabs behind it as well.
     if (consentActive || event.defaultPrevented || event.isComposing) return;
+    if ((event.key === "F5" || event.code === "F5") && !event.altKey && !event.metaKey) {
+      event.preventDefault();
+      void commands.runCommand(event.ctrlKey || event.shiftKey ? "nav.hardReload" : "nav.reload");
+      return;
+    }
     const pressed = acceleratorFrom(event, IS_MAC);
     if (pressed === null) return;
     const command = keymap.commandFor(event, IS_MAC, pressed);

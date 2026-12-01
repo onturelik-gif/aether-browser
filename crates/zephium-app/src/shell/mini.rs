@@ -385,11 +385,11 @@ impl Shell {
             0.0
         };
         let size = self.windows.focused().map_or(
-            Size::new(920.0 + gutter, 680.0),
+            Size::new(920.0 + gutter, 640.0),
             |main| {
                 Size::new(
                     (main.size.width * 0.78).clamp(620.0, 1180.0) + gutter,
-                    (main.size.height * 0.80).clamp(440.0, 820.0),
+                    (main.size.height * 0.74).clamp(420.0, 760.0),
                 )
             },
         );

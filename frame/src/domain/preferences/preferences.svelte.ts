@@ -35,7 +35,7 @@ const defaults = {
   "ui.contrast": "false",
   "search.history": "true",
   "tabs.new-position": "end",
-  "tabs.after-close": "next",
+  "tabs.after-close": "recent",
   "tabs.switch-to-open": "true",
   "tabs.automatic-pip": "false",
   "tabs.startup": "new-tab",

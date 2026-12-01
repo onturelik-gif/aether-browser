@@ -709,15 +709,19 @@ fn place(app: &tauri::AppHandle, window: &WebviewWindow, id: u64) {
         let main_pos = main.outer_position().ok()?;
         let main_size = main.outer_size().ok()?;
         let win_size = window.outer_size().ok()?;
+        let scale = window.scale_factor().unwrap_or(1.0);
         let gutter = if cfg!(target_os = "windows") {
-            let scale = window.scale_factor().unwrap_or(1.0);
             (GLANCE_GUTTER_LEFT * scale).round() as i32
         } else {
             0
         };
         let bubble_w = (win_size.width as i32 - gutter).max(1);
         let x = main_pos.x + (main_size.width as i32 - bubble_w) / 2 - gutter;
-        let y = main_pos.y + (main_size.height as i32 - win_size.height as i32) / 2;
+        // Center within the page content area below the top chrome (tabs + address + favorites)
+        // so Glance never overlaps the TopBar favorites strip.
+        let top_chrome = (116.0 * scale).round() as i32;
+        let content_h = (main_size.height as i32 - top_chrome).max(win_size.height as i32);
+        let y = main_pos.y + top_chrome + (content_h - win_size.height as i32) / 2;
         Some(tauri::PhysicalPosition::new(x, y))
     });
     if let Some(pos) = centered_on_main {

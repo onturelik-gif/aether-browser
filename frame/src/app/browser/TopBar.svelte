@@ -238,6 +238,7 @@
   const STORAGE_PREFIX = "aether.group.name:";
 
   function groupLabel(key: string, fallback: string): string {
+    void groupNameVersion;
     if (typeof localStorage === "undefined") return fallback;
     try {
       return localStorage.getItem(STORAGE_PREFIX + key)?.trim() || fallback;
@@ -245,6 +246,98 @@
       return fallback;
     }
   }
+
+  let groupNameVersion = $state(0);
+  let stripMenu = $state<{ x: number; y: number } | null>(null);
+  let groupMenu = $state<{ key: string; name: string; x: number; y: number } | null>(null);
+  let renamingGroup = $state(false);
+  let renameGroupDraft = $state("");
+
+  function closeTopMenus() {
+    if (stripMenu || groupMenu) {
+      stripMenu = null;
+      groupMenu = null;
+      renamingGroup = false;
+      void commands.runCommand("topbar.popover=clear").catch(() => {});
+    }
+  }
+
+  function openStripMenu(event: MouseEvent) {
+    event.preventDefault();
+    event.stopPropagation();
+    groupMenu = null;
+    renamingGroup = false;
+    const w = 216;
+    const h = 116;
+    const x = Math.min(event.clientX, Math.max(8, window.innerWidth - w - 8));
+    const y = Math.min(event.clientY, Math.max(8, window.innerHeight - h - 8));
+    stripMenu = { x, y };
+    void commands
+      .runCommand(`topbar.popover=${Math.round(x)},${Math.round(y)},${w},${h}`)
+      .catch(() => {});
+  }
+
+  function openGroupMenu(event: MouseEvent, key: string, fallbackName: string) {
+    event.preventDefault();
+    event.stopPropagation();
+    stripMenu = null;
+    renamingGroup = false;
+    const currentName = groupLabel(key, fallbackName);
+    renameGroupDraft = currentName;
+    const w = 224;
+    const h = 164;
+    const x = Math.min(event.clientX, Math.max(8, window.innerWidth - w - 8));
+    const y = Math.min(event.clientY, Math.max(8, window.innerHeight - h - 8));
+    groupMenu = { key, name: currentName, x, y };
+    void commands
+      .runCommand(`topbar.popover=${Math.round(x)},${Math.round(y)},${w},${h}`)
+      .catch(() => {});
+  }
+
+  function saveGroupRename() {
+    if (!groupMenu) return;
+    const trimmed = renameGroupDraft.trim();
+    try {
+      if (trimmed) localStorage.setItem(STORAGE_PREFIX + groupMenu.key, trimmed);
+      else localStorage.removeItem(STORAGE_PREFIX + groupMenu.key);
+    } catch {}
+    groupNameVersion += 1;
+    closeTopMenus();
+  }
+
+  function closeGroupTabs(key: string) {
+    const ids = groupTabIds(key);
+    closeTopMenus();
+    for (const tid of ids) {
+      tabs.close(tid);
+    }
+  }
+
+  function reloadGroupTabs(key: string) {
+    const ids = groupTabIds(key);
+    closeTopMenus();
+    for (const tid of ids) {
+      void commands.tabsReload(tid);
+    }
+  }
+
+  $effect(() => {
+    if (!stripMenu && !groupMenu) return;
+    const onDown = (e: PointerEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (target?.closest(".topbar-ctx-menu")) return;
+      closeTopMenus();
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") closeTopMenus();
+    };
+    window.addEventListener("pointerdown", onDown, true);
+    window.addEventListener("keydown", onKey, true);
+    return () => {
+      window.removeEventListener("pointerdown", onDown, true);
+      window.removeEventListener("keydown", onKey, true);
+    };
+  });
 
   function toggleGroup(key: string) {
     if (folded.has(key)) folded.delete(key);
@@ -498,8 +591,22 @@
   function openBookmarkInCurrent(tab: TabView) {
     if (bmSwallowClick) return;
     const url = tab.url;
+    // In TopBar mode, Favorites behave as bookmarks; unload any background
+    // favorite view that is playing/muted audio so it never keeps playing
+    // as a ghost tab behind the regular tabs.
+    if (tab.audio === "playing" || tab.audio === "muted") {
+      tabs.close(tab.id);
+    }
     if (!url) {
       onSelect(tab.id);
+      return;
+    }
+    if (activeId && pinnedIds.has(activeId)) {
+      const prevFav = activeId;
+      void commands.runCommand(`bookmark.openTab=${url}`).catch(() => {});
+      if (prevFav !== tab.id || tab.audio !== "playing") {
+        tabs.close(prevFav);
+      }
       return;
     }
     if (activeId && !pinnedIds.has(activeId)) {
@@ -574,7 +681,16 @@
   }}
 >
   <!-- Row 1: Classic Chrome/Edge horizontal tab strip with horizontal tab groups & drag-to-split -->
-  <div class="topbar-tabs-row" data-tauri-drag-region>
+  <!-- svelte-ignore a11y_no_static_element_interactions -->
+  <div
+    class="topbar-tabs-row"
+    data-tauri-drag-region
+    oncontextmenu={(e) => {
+      const target = e.target as HTMLElement | null;
+      if (target?.closest(".topbar-tab") || target?.closest(".topbar-group-chip")) return;
+      openStripMenu(e);
+    }}
+  >
     <div
       bind:this={tabStripEl}
       class="topbar-tab-strip"
@@ -591,8 +707,9 @@
             class={`topbar-group-chip aether-tint-${colorIdx}`}
             draggable="true"
             data-collapsed={collapsed || undefined}
-            title={collapsed ? "Grubu aç · Sürükleyerek taşı" : "Grubu daralt · Sürükleyerek taşı"}
+            title={collapsed ? "Grubu aç · Sürükleyerek taşı · Sağ tık: Menü" : "Grubu daralt · Sürükleyerek taşı · Sağ tık: Menü"}
             onclick={() => toggleGroup(unit.key)}
+            oncontextmenu={(e) => openGroupMenu(e, unit.key, unit.node.kind.name)}
             ondragstart={() => {
               groupDragKey = unit.key;
             }}
@@ -1001,6 +1118,21 @@
             fallback={Globe02Icon}
           />
           <span class="topbar-bookmark-label" data-zephium-tab-label>{bookmarkName(tab)}</span>
+          {#if tab.audio === "playing" || tab.audio === "muted"}
+            <!-- svelte-ignore a11y_click_events_have_key_events a11y_no_static_element_interactions -->
+            <span
+              class="topbar-bookmark-audio"
+              role="button"
+              tabindex="-1"
+              title="Arka plandaki sesi/videoyu durdur"
+              onclick={(e) => {
+                e.stopPropagation();
+                tabs.close(tab.id);
+              }}
+            >
+              <Icon icon={tab.audio === "muted" ? VolumeMute01Icon : VolumeHighIcon} size={11} />
+            </span>
+          {/if}
         </button>
       {/each}
     {/if}
@@ -1026,6 +1158,118 @@
     tone={favicons.tone(held?.icon)}
     title=""
   />
+{/if}
+
+{#if stripMenu}
+  <div
+    class="topbar-ctx-menu"
+    role="menu"
+    style:left="{stripMenu.x}px"
+    style:top="{stripMenu.y}px"
+  >
+    <button
+      type="button"
+      class="topbar-ctx-item"
+      role="menuitem"
+      onclick={() => {
+        closeTopMenus();
+        void commands.runCommand("tab.new");
+      }}
+    >
+      Yeni Sekme
+    </button>
+    <button
+      type="button"
+      class="topbar-ctx-item"
+      role="menuitem"
+      onclick={() => {
+        closeTopMenus();
+        void commands.runCommand("tab.reopen");
+      }}
+    >
+      Kapatılan Son Sekmeyi Aç
+    </button>
+    <button
+      type="button"
+      class="topbar-ctx-item"
+      role="menuitem"
+      onclick={() => {
+        closeTopMenus();
+        void commands.runCommand("nav.reload");
+      }}
+    >
+      Aktif Sekmeyi Yenile
+    </button>
+  </div>
+{/if}
+
+{#if groupMenu}
+  {@const gm = groupMenu}
+  {@const isCollapsed = folded.has(gm.key)}
+  <div
+    class="topbar-ctx-menu"
+    role="menu"
+    style:left="{gm.x}px"
+    style:top="{gm.y}px"
+  >
+    {#if renamingGroup}
+      <form
+        class="topbar-ctx-rename"
+        onsubmit={(e) => {
+          e.preventDefault();
+          saveGroupRename();
+        }}
+      >
+        <input
+          type="text"
+          class="topbar-ctx-input"
+          bind:value={renameGroupDraft}
+          placeholder="Grup adı…"
+          autofocus
+        />
+        <button type="submit" class="topbar-ctx-save">Kaydet</button>
+      </form>
+    {:else}
+      <button
+        type="button"
+        class="topbar-ctx-item"
+        role="menuitem"
+        onclick={() => {
+          toggleGroup(gm.key);
+          closeTopMenus();
+        }}
+      >
+        {isCollapsed ? "Grubu Genişlet" : "Grubu Daralt"}
+      </button>
+      <button
+        type="button"
+        class="topbar-ctx-item"
+        role="menuitem"
+        onclick={() => {
+          renamingGroup = true;
+        }}
+      >
+        Grubu Yeniden Adlandır
+      </button>
+      <button
+        type="button"
+        class="topbar-ctx-item"
+        role="menuitem"
+        onclick={() => reloadGroupTabs(gm.key)}
+      >
+        Gruptaki Sekmeleri Yenile
+      </button>
+      <div class="topbar-ctx-sep"></div>
+      <button
+        type="button"
+        class="topbar-ctx-item danger"
+        role="menuitem"
+        onclick={() => closeGroupTabs(gm.key)}
+      >
+        Grubu Kapat
+      </button>
+    {/if}
+  </div>
 {/if}
 
 <style>
@@ -1111,10 +1355,11 @@
   .topbar-tab-strip {
     display: flex;
     align-items: center;
-    gap: 4px;
+    gap: 3px;
+    flex: 0 1 auto;
     min-width: 0;
     max-width: 100%;
-    overflow-x: auto;
+    overflow: hidden;
     scrollbar-width: none;
   }
 
@@ -1176,12 +1421,13 @@
     position: relative;
     display: flex;
     align-items: center;
-    gap: 7px;
+    gap: 6px;
     height: 32px;
-    min-width: 96px;
+    min-width: 38px;
     max-width: 215px;
-    flex: 0 1 180px;
-    padding: 0 8px 0 10px;
+    flex: 1 1 180px;
+    overflow: hidden;
+    padding: 0 6px 0 8px;
     border: 0;
     border-radius: 9px;
     background: transparent;
@@ -1304,9 +1550,101 @@
   }
 
   .topbar-drag-spacer {
-    flex: 1;
-    min-width: 24px;
+    flex: 1 0 16px;
+    min-width: 16px;
     height: 100%;
+  }
+
+  .topbar-bookmark-audio {
+    display: inline-grid;
+    place-items: center;
+    width: 16px;
+    height: 16px;
+    border-radius: 50%;
+    background: rgba(56, 189, 248, 0.22);
+    color: #38bdf8;
+    flex: none;
+  }
+
+  .topbar-bookmark-audio:hover {
+    background: rgba(239, 68, 68, 0.25);
+    color: #f87171;
+  }
+
+  .topbar-ctx-menu {
+    position: fixed;
+    z-index: 1200;
+    min-width: 204px;
+    padding: 5px;
+    border-radius: 10px;
+    background: color-mix(in srgb, var(--color-surface, #1b1d23) 96%, transparent);
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    box-shadow: 0 10px 28px rgba(0, 0, 0, 0.42);
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+
+  .topbar-ctx-item {
+    display: flex;
+    align-items: center;
+    width: 100%;
+    padding: 6px 10px;
+    border: 0;
+    border-radius: 6px;
+    background: transparent;
+    color: var(--color-text);
+    font-size: 12.5px;
+    text-align: left;
+    cursor: default;
+  }
+
+  .topbar-ctx-item:hover {
+    background: var(--row-hover, rgba(255, 255, 255, 0.1));
+  }
+
+  .topbar-ctx-item.danger {
+    color: #f87171;
+  }
+
+  .topbar-ctx-item.danger:hover {
+    background: rgba(239, 68, 68, 0.16);
+  }
+
+  .topbar-ctx-sep {
+    height: 1px;
+    margin: 3px 6px;
+    background: rgba(255, 255, 255, 0.1);
+  }
+
+  .topbar-ctx-rename {
+    display: flex;
+    gap: 4px;
+    padding: 4px;
+  }
+
+  .topbar-ctx-input {
+    flex: 1;
+    min-width: 0;
+    height: 26px;
+    padding: 0 8px;
+    border-radius: 6px;
+    border: 1px solid rgba(255, 255, 255, 0.18);
+    background: rgba(0, 0, 0, 0.25);
+    color: var(--color-text);
+    font-size: 12px;
+    outline: none;
+  }
+
+  .topbar-ctx-save {
+    height: 26px;
+    padding: 0 8px;
+    border: 0;
+    border-radius: 6px;
+    background: rgba(56, 189, 248, 0.24);
+    color: #e0f2fe;
+    font-size: 11.5px;
+    cursor: pointer;
   }
 
   .topbar-nav-row {

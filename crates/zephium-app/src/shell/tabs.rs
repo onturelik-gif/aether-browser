@@ -40,10 +40,10 @@ pub(super) enum NewTabPosition {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) enum AfterClose {
-    #[default]
     Next,
     Previous,
     /// The tab used most recently before the closed one.
+    #[default]
     Recent,
 }
 
@@ -485,10 +485,18 @@ impl Shell {
         match self.tab_preferences.after_close {
             AfterClose::Next => Some(tabs[at.min(tabs.len() - 1)]),
             AfterClose::Previous => Some(tabs[at.saturating_sub(1).min(tabs.len() - 1)]),
-            AfterClose::Recent => tabs
+            AfterClose::Recent => self
+                .residency
+                .recent
                 .iter()
+                .rev()
                 .copied()
-                .max_by_key(|id| (self.residency.last_focus.get(id).copied(), *id)),
+                .find(|id| tabs.contains(id))
+                .or_else(|| {
+                    tabs.iter()
+                        .copied()
+                        .max_by_key(|id| (self.residency.last_focus.get(id).copied(), *id))
+                }),
         }
     }
 

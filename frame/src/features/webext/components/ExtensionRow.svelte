@@ -1,5 +1,6 @@
 <script lang="ts">
-  import { MoreHorizontalIcon, PuzzleIcon } from "@hugeicons/core-free-icons";
+  import { MoreHorizontalIcon, PuzzleIcon, RefreshIcon } from "@hugeicons/core-free-icons";
+  import { commands } from "$shared/ipc/bindings";
   import type { WebExtensionView } from "$shared/ipc/bindings";
   import { IS_WINDOWS } from "$shared/platform";
   import { webext } from "$domain/webext";
@@ -122,6 +123,19 @@
     {#if extension.site_scoped && extension.enabled}
       <span class="access">{access}</span>
     {/if}
+    {#if extension.sideloaded}
+      <button
+        type="button"
+        class="reload-btn"
+        title="Bağlı klasörden yeniden yükle / güncelle"
+        onclick={async () => {
+          await commands.runCommand(`webext.reload=${extension.id}`).catch(() => {});
+          setTimeout(() => void webext.refresh(), 600);
+        }}
+      >
+        <Icon icon={RefreshIcon} size={14} />
+      </button>
+    {/if}
     <Switch
       label={m.webext_turned_on({ name: extension.name })}
       labelHidden
@@ -166,6 +180,24 @@
 </li>
 
 <style>
+  .reload-btn {
+    display: inline-grid;
+    place-items: center;
+    width: 28px;
+    height: 28px;
+    padding: 0;
+    border: 1px solid var(--color-border);
+    border-radius: 7px;
+    background: transparent;
+    color: var(--color-label-secondary);
+    cursor: pointer;
+    transition: background-color 120ms ease, color 120ms ease;
+  }
+
+  .reload-btn:hover {
+    background: var(--row-hover, rgba(255, 255, 255, 0.08));
+    color: var(--color-text);
+  }
   .extension:not(:first-child) {
     border-block-start: 1px solid var(--color-border);
   }

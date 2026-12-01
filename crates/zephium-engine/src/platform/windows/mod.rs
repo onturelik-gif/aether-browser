@@ -2275,7 +2275,19 @@ pub fn install_accelerators(
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             Shortcut::match_windows(&shortcuts, key, ctrl, shift, alt)
                 .map(|shortcut| shortcut.id.clone())
-        };
+        }
+        .or_else(|| {
+            // Ensure F5 / Ctrl+F5 / Shift+F5 always reload the active page on Windows.
+            if key == 0x74 && !alt {
+                Some(if ctrl || shift {
+                    "nav.hardReload".to_owned()
+                } else {
+                    "nav.reload".to_owned()
+                })
+            } else {
+                None
+            }
+        });
         if let Some(command) = hit {
             unsafe { args.SetHandled(true)? };
             sink(EngineEvent::ShortcutPressed {

@@ -286,6 +286,7 @@
   const TILE_GAP = 6;
   const SHELF_LEAD = 65;
   let sitesWidth = $state(0);
+  let favTopEmptyRows = $state(0);
   // Until the row has been measured, the column's own width stands in for
   // it, so the first frame is already split the way the measured one will be.
   let besideRoom = $derived(sitesWidth || Math.max(0, sidebarWidth() - SHELF_LEAD));
@@ -574,7 +575,12 @@
               />{/if}
             <UpdateNotice view="cards" />
             <PrivateReturn />
-            {@render player(false)}
+            <div
+              class="sidebar-media-anchor"
+              style:transform={favTopEmptyRows > 0 ? `translateY(${favTopEmptyRows * 46}px)` : undefined}
+            >
+              {@render player(false)}
+            </div>
           {/if}
         </div>{/key}
     {/snippet}{#snippet dock(
@@ -610,6 +616,7 @@
                 entries={tree.favorites}
                 columns={dockColumns}
                 onSelect={selectEssential}
+                onTopEmptyRows={(n) => (favTopEmptyRows = n)}
               />
             </div>
           {/snippet}
@@ -819,6 +826,11 @@
 {#if ClearSiteData}<ClearSiteData />{/if}
 
 <style>
+  .sidebar-media-anchor {
+    position: relative;
+    z-index: 3;
+    transition: transform 150ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
   .stage-column {
     position: relative;
     display: flex;

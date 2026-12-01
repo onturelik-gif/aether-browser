@@ -11,10 +11,12 @@
     entries,
     columns = 3,
     onSelect,
+    onTopEmptyRows,
   }: {
     entries: SidebarEntry[];
     columns?: number;
     onSelect: (id: string) => void;
+    onTopEmptyRows?: (rows: number) => void;
   } = $props();
 
   const STORAGE_KEY = "aether.dock.freegrid.v1";
@@ -109,6 +111,17 @@
       }
     }
     return out;
+  });
+
+  $effect(() => {
+    if (!onTopEmptyRows) return;
+    if (dragState?.active || favoriteTabs.length === 0) {
+      onTopEmptyRows(0);
+      return;
+    }
+    const cols = Math.max(1, columns);
+    const firstOccupied = cells.findIndex((c) => c !== null);
+    onTopEmptyRows(firstOccupied > 0 ? Math.floor(firstOccupied / cols) : 0);
   });
 
   function handleContextMenu(event: MouseEvent, tab: TabView) {

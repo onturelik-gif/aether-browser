@@ -88,7 +88,15 @@
   the difference by having no close control.
 -->
 <!-- Opening a tab never scrolls away with the tabs it adds to. -->
-{#if spaced}<SpaceBar {extras} onOpenChange={(open) => (spacePanelOpen = open)} />{:else}<div
+{#if spaced}
+  <SpaceBar {extras} onOpenChange={(open) => (spacePanelOpen = open)} />
+  <div class="new-tab-slot" data-cascade style:--cascade={0}>
+    <button type="button" class="new-tab" onclick={tabs.open}>
+      <Icon icon={Add01Icon} size={16} />
+      <span>{m.new_tab()}</span>
+    </button>
+  </div>
+{:else}<div
     class="new-tab-slot"
     data-cascade
     style:--cascade={0}

@@ -75,20 +75,16 @@
     }
     const start = input.selectionStart ?? 0;
     const end = input.selectionEnd ?? 0;
-    const x = Math.min(event.clientX, Math.max(8, window.innerWidth - 192));
-    const y = Math.min(event.clientY, Math.max(8, window.innerHeight - 185));
+    const x = Math.min(event.clientX, Math.max(8, window.innerWidth - 196));
+    const y = Math.min(event.clientY, Math.max(8, window.innerHeight - 192));
     addrMenu = { x, y, hasSelection: end > start };
-    if (preferences.value("sidebar.mode") === "top") {
-      void commands.runCommand(`topbar.popover=${Math.round(x)},${Math.round(y)},184,176`).catch(() => {});
-    }
+    void commands.runCommand(`topbar.popover=${Math.round(x)},${Math.round(y)},192,184`).catch(() => {});
   }
 
   function closeAddressMenu() {
     if (!addrMenu) return;
     addrMenu = null;
-    if (preferences.value("sidebar.mode") === "top") {
-      void commands.runCommand("topbar.popover=off").catch(() => {});
-    }
+    void commands.runCommand("topbar.popover=off").catch(() => {});
   }
 
   async function addrCut() {
@@ -121,22 +117,19 @@
   }
 
   async function addrPaste(andGo = false) {
+    closeAddressMenu();
+    if (andGo) {
+      editing = false;
+      input.blur();
+      void commands.runCommand("address.pasteAndGo").catch(() => {});
+      return;
+    }
     let text = "";
     try {
       text = (await navigator.clipboard.readText()) ?? "";
     } catch {}
-    closeAddressMenu();
     if (!text) return;
     const clean = text.replace(/\r?\n/g, " ").trim();
-    if (andGo) {
-      draft = clean;
-      editing = false;
-      const id = tabs.activeId();
-      if (id === null) void commands.browserOpenUrl(clean, false);
-      else void commands.tabsNavigate(id, clean);
-      input.blur();
-      return;
-    }
     const start = input.selectionStart ?? input.value.length;
     const end = input.selectionEnd ?? input.value.length;
     draft = input.value.slice(0, start) + clean + input.value.slice(end);
@@ -570,6 +563,19 @@
         onclick={() => find.hide()}
       />
     {:else if !compact}
+      {#if zoom !== null && zoom !== standardZoom}
+        <button
+          type="button"
+          class="zoom-pill"
+          title="Yakınlaştırmayı sıfırla ({standardZoom}%)"
+          onclick={(event) => {
+            event.stopPropagation();
+            void commands.runCommand("zoom.reset");
+          }}
+        >
+          {zoom}%
+        </button>
+      {/if}
       {#if trailing}{@render trailing(sitePage)}{/if}
     {/if}
   </div>
@@ -697,6 +703,26 @@
 {/if}
 
 <style>
+  .zoom-pill {
+    flex: none;
+    height: 20px;
+    padding: 0 6px;
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    border-radius: 6px;
+    background: rgba(56, 189, 248, 0.16);
+    color: var(--color-text);
+    font-size: 11px;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+    line-height: 1;
+    cursor: pointer;
+    transition: background-color 120ms ease;
+  }
+
+  .zoom-pill:hover {
+    background: rgba(56, 189, 248, 0.28);
+  }
+
   .addr-ctx-menu {
     position: fixed;
     z-index: 999;

@@ -128,6 +128,105 @@ pub(in crate::webext) async fn choose_file(
     prepare_file(shell, extensions, path).await.map(Some)
 }
 
+/// Reloads a single sideloaded extension directly from its saved source folder.
+/// If installed before `source_path` was tracked, opens a folder picker once
+/// so the user can link the folder and immediately reinstall.
+pub(in crate::webext) async fn reload_from_folder(
+    app: &tauri::AppHandle,
+    shell: &Handle,
+    extensions: &WebExtensions,
+    id: &str,
+) -> Result<(), String> {
+    let profile = target(shell, None).await?.profile;
+    let saved_path = {
+        let registry = extensions.registry(profile);
+        registry
+            .extensions
+            .iter()
+            .find(|entry| entry.id == id && entry.sideloaded)
+            .and_then(|entry| entry.source_path.clone())
+            .map(PathBuf::from)
+            .filter(|p| p.is_dir())
+    };
+    let folder = match saved_path {
+        Some(path) => path,
+        None => {
+            use tauri_plugin_dialog::DialogExt;
+            let dialog = app.dialog().file();
+            let picked = tauri::async_runtime::spawn_blocking(move || dialog.blocking_pick_folder())
+                .await
+                .map_err(|_| "Klasör seçilemedi.")?;
+            let Some(path) = picked.and_then(|p| p.into_path().ok()) else {
+                return Ok(());
+            };
+            path
+        }
+    };
+    reload_folder_into_profile(shell, extensions, profile, folder).await
+}
+
+/// Reloads every sideloaded extension in the active profile that has a valid
+/// saved `source_path` directory on disk.
+pub(in crate::webext) async fn reload_all_from_folders(
+    shell: &Handle,
+    extensions: &WebExtensions,
+) -> Result<(), String> {
+    let profile = target(shell, None).await?.profile;
+    let folders: Vec<PathBuf> = {
+        let registry = extensions.registry(profile);
+        registry
+            .extensions
+            .iter()
+            .filter(|entry| entry.sideloaded)
+            .filter_map(|entry| entry.source_path.as_deref())
+            .map(PathBuf::from)
+            .filter(|p| p.is_dir())
+            .collect()
+    };
+    for folder in folders {
+        let _ = reload_folder_into_profile(shell, extensions, profile, folder).await;
+    }
+    Ok(())
+}
+
+async fn reload_folder_into_profile(
+    shell: &Handle,
+    extensions: &WebExtensions,
+    profile: ProfileId,
+    folder: PathBuf,
+) -> Result<(), String> {
+    let root = extensions.root.clone();
+    let installed = extensions.registry(profile).extensions;
+    let staged = tauri::async_runtime::spawn_blocking(move || {
+        stage(&root, Source::File(folder), profile, &installed)
+    })
+    .await
+    .map_err(|_| "Eklenti yenilenemedi.")??;
+
+    let mut pending = staged.pending;
+    let id = pending.entry.id.clone();
+    let publication = super::PUBLICATION
+        .lock()
+        .map_err(|_| "Eklenti yayınlanamadı.")?;
+    let mut registry = extensions.registry(profile);
+    if let Some(current) = registry.extensions.iter().find(|entry| entry.id == id) {
+        pending.entry.access = current.access.clone();
+        pending.entry.enabled = current.enabled;
+        pending.entry.pinned = current.pinned;
+    }
+    let packages = extensions.packages(&id);
+    if let Err(error) = publish(&packages, &pending) {
+        discard(&pending);
+        return Err(error);
+    }
+    registry.extensions.retain(|entry| entry.id != id);
+    registry.extensions.push(pending.entry);
+    extensions.save_existing(profile, &registry)?;
+    drop(publication);
+    extensions.apply(shell, profile, &mut registry);
+    Ok(())
+}
+
 /// Reviews the store's newest version of an extension whose update waits
 /// for approval because it asks for more access.
 pub(in crate::webext) async fn review_update(
@@ -230,6 +329,13 @@ pub(super) fn stage(
     let review_id = ExtensionInstallId::generate().to_string();
     let dir = staging.join(&review_id);
     let from_file = matches!(source, Source::File(_));
+    let source_path = match &source {
+        Source::File(path) if path.is_dir() => std::fs::canonicalize(path)
+            .ok()
+            .or_else(|| Some(path.clone()))
+            .map(|p| p.to_string_lossy().into_owned()),
+        _ => None,
+    };
     let result = (|| {
         let (id, original) = unpack(source, &dir)?;
         let existing = installed.iter().find(|entry| entry.id == id.as_str());
@@ -300,6 +406,7 @@ pub(super) fn stage(
             access,
             sideloaded: from_file,
             pinned: existing.is_some_and(|entry| entry.pinned),
+            source_path: source_path.or_else(|| existing.and_then(|entry| entry.source_path.clone())),
         };
         #[cfg(target_os = "windows")]
         zephium_webext::windows::path_budget(

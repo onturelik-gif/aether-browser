@@ -1092,24 +1092,22 @@ impl Shell {
         }
         if let Some(arg) = id.strip_prefix("topbar.popover=") {
             if let Some(win) = self.windows.focused_mut() {
-                if win.mode == zephium_core::layout::Mode::TopBar {
-                    let win_id = win.id;
-                    if arg == "off" {
-                        let _ = self.engine.set_chrome_popover(win_id, None);
-                    } else {
-                        let nums: Vec<f64> = arg
-                            .split(',')
-                            .filter_map(|s| s.trim().parse::<f64>().ok())
-                            .collect();
-                        if nums.len() == 4 {
-                            let rect = Rect::new(
-                                nums[0].max(0.0),
-                                nums[1].max(0.0),
-                                nums[2].max(16.0),
-                                nums[3].max(16.0),
-                            );
-                            let _ = self.engine.set_chrome_popover(win_id, Some(rect));
-                        }
+                let win_id = win.id;
+                if arg == "off" || arg == "clear" {
+                    let _ = self.engine.set_chrome_popover(win_id, None);
+                } else {
+                    let nums: Vec<f64> = arg
+                        .split(',')
+                        .filter_map(|s| s.trim().parse::<f64>().ok())
+                        .collect();
+                    if nums.len() == 4 {
+                        let rect = Rect::new(
+                            nums[0].max(0.0),
+                            nums[1].max(0.0),
+                            nums[2].max(16.0),
+                            nums[3].max(16.0),
+                        );
+                        let _ = self.engine.set_chrome_popover(win_id, Some(rect));
                     }
                 }
             }

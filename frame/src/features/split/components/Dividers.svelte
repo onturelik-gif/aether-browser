@@ -12,6 +12,41 @@
   let captureTarget: HTMLElement | null = null;
   let previousCursor = "";
   let keyboardBusy = false;
+  let nearEdge = $state(false);
+  let hoveredIndex = $state<number | null>(null);
+  let popoverActive = false;
+
+  function setDividerPopover(rect: { x: number; y: number; w: number; h: number } | null) {
+    if (rect) {
+      popoverActive = true;
+      void commands
+        .runCommand(
+          `topbar.popover=${Math.round(rect.x)},${Math.round(rect.y)},${Math.round(rect.w)},${Math.round(rect.h)}`,
+        )
+        .catch(() => {});
+    } else if (popoverActive) {
+      popoverActive = false;
+      void commands.runCommand("topbar.popover=off").catch(() => {});
+    }
+  }
+
+  function isPointNearEdge(x: number, y: number, vertical: boolean): boolean {
+    if (vertical) {
+      const margin = Math.max(150, window.innerWidth * 0.16);
+      return x <= margin || x >= window.innerWidth - margin;
+    }
+    const margin = Math.max(120, window.innerHeight * 0.18);
+    return y <= margin || y >= window.innerHeight - margin;
+  }
+
+  function handleUnsplit(event: MouseEvent) {
+    event.stopPropagation();
+    event.preventDefault();
+    nearEdge = false;
+    hoveredIndex = null;
+    setDividerPopover(null);
+    void commands.tabsUnsplit();
+  }
 
   const coordinate = (value: number | null): number => value ?? 0;
 
@@ -42,10 +77,13 @@
     document.body.style.cursor = previousCursor;
   }
 
+  let activeVertical = true;
+
   function handleMove(event: PointerEvent): void {
     if (event.pointerId !== activePointer || animationFrame !== 0) return;
 
     const { clientX: x, clientY: y } = event;
+    nearEdge = isPointNearEdge(x, y, activeVertical);
     animationFrame = requestAnimationFrame(() => {
       animationFrame = 0;
       layout.drag(x, y);
@@ -82,6 +120,7 @@
 
     event.preventDefault();
     activePointer = event.pointerId;
+    activeVertical = vertical;
     captureTarget = event.currentTarget as HTMLElement;
     previousCursor = document.body.style.cursor;
     captureTarget.setPointerCapture(event.pointerId);
@@ -142,6 +181,10 @@
      as the key preserves each hit target while coordinates change, so browser
      pointer capture survives a drag frame. -->
 {#each layout.dividers() as divider, index (index)}
+  {@const pt = center(divider)}
+  {@const atEdge = nearEdge || isPointNearEdge(pt.x, pt.y, divider.vertical)}
+  {@const showClose = hoveredIndex === index || atEdge}
+  <!-- svelte-ignore a11y_no_static_element_interactions -->
   <div
     class="group fixed z-40 touch-none"
     style:left={`${coordinate(divider.x)}px`}
@@ -149,6 +192,21 @@
     style:width={`${coordinate(divider.width)}px`}
     style:height={`${coordinate(divider.height)}px`}
     style:cursor={divider.vertical ? "col-resize" : "row-resize"}
+    onpointerenter={() => {
+      hoveredIndex = index;
+      const w = atEdge ? 148 : 32;
+      const h = 32;
+      setDividerPopover({
+        x: Math.max(8, Math.min(window.innerWidth - w - 8, pt.x - w / 2)),
+        y: Math.max(8, Math.min(window.innerHeight - h - 8, pt.y - h / 2)),
+        w,
+        h,
+      });
+    }}
+    onpointerleave={() => {
+      if (hoveredIndex === index) hoveredIndex = null;
+      if (!atEdge) setDividerPopover(null);
+    }}
   >
     <input
       type="range"
@@ -171,5 +229,61 @@
           : "top-1/2 right-0 left-0 h-px -translate-y-1/2"
       }`}
     ></span>
+    {#if showClose}
+      <button
+        type="button"
+        class="split-unsplit-btn"
+        class:expanded={atEdge}
+        title="Split View'ı kapat (sekmeler açık kalır)"
+        onpointerdown={(e) => e.stopPropagation()}
+        onclick={handleUnsplit}
+      >
+        {#if atEdge}
+          <span>Split View'ı Kapat</span>
+        {/if}
+        <span aria-hidden="true">×</span>
+      </button>
+    {/if}
   </div>
 {/each}
+
+<style>
+  .split-unsplit-btn {
+    position: absolute;
+    left: 50%;
+    top: 50%;
+    transform: translate(-50%, -50%);
+    z-index: 50;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    height: 26px;
+    min-width: 26px;
+    padding: 0 7px;
+    border-radius: 999px;
+    border: 1px solid rgba(255, 255, 255, 0.22);
+    background: rgba(20, 22, 28, 0.92);
+    color: #f1f5f9;
+    font-size: 13px;
+    font-weight: 600;
+    line-height: 1;
+    white-space: nowrap;
+    cursor: pointer;
+    box-shadow: 0 4px 14px rgba(0, 0, 0, 0.45);
+    transition: background-color 120ms ease, transform 120ms ease;
+  }
+
+  .split-unsplit-btn.expanded {
+    padding: 0 11px;
+    font-size: 11.5px;
+    border-color: rgba(248, 113, 113, 0.45);
+    background: rgba(30, 20, 24, 0.96);
+    color: #fecaca;
+  }
+
+  .split-unsplit-btn:hover {
+    background: rgba(239, 68, 68, 0.9);
+    color: #ffffff;
+  }
+</style>

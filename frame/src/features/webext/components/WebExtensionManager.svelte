@@ -31,6 +31,19 @@
       onclick={() => void browser.close()}
     /><span class="toolbar-current">{m.webext_page_title()}</span>
     <span class="spacer"></span>
+    {#if extensions.some((ext) => ext.sideloaded)}
+      <button
+        type="button"
+        class="toolbar-action"
+        title="Klasörden kurulu tüm eklentileri topluca yeniden yükle"
+        onclick={async () => {
+          await commands.runCommand("webext.reloadAll").catch(() => {});
+          setTimeout(() => void webext.refresh(), 900);
+        }}
+      >
+        Tümünü Güncelle
+      </button>
+    {/if}
     <Menu
       label={m.webext_install_file()}
       triggerClass="toolbar-action"

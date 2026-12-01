@@ -4328,6 +4328,48 @@ fn execute_command_or(
             rejected_operation()
         };
     }
+    if let Some(ext_id) = id.strip_prefix("webext.reload=") {
+        let app_handle = app.clone();
+        let ext_id = ext_id.to_owned();
+        tauri::async_runtime::spawn(async move {
+            webext::reload_from_folder(app_handle, ext_id).await;
+        });
+        return accepted_ui_operation();
+    }
+    if id == "webext.reloadAll" {
+        let app_handle = app.clone();
+        tauri::async_runtime::spawn(async move {
+            webext::reload_all_from_folders(app_handle).await;
+        });
+        return accepted_ui_operation();
+    }
+    if id == "address.pasteAndGo" {
+        let Some(text) = read_system_clipboard_text() else {
+            return rejected_operation();
+        };
+        let clean = text
+            .replace("\r\n", " ")
+            .replace(['\r', '\n'], " ")
+            .trim()
+            .chars()
+            .take(4096)
+            .collect::<String>();
+        if clean.is_empty() {
+            return rejected_operation();
+        }
+        return app
+            .try_state::<Handle>()
+            .map_or_else(rejected_operation, |shell| {
+                dispatch_operation(
+                    app,
+                    &shell,
+                    Command::OpenUrl {
+                        input: clean,
+                        new_tab: false,
+                    },
+                )
+            });
+    }
     if id == "mode.work" {
         return execute_command(app, "browser.work");
     }
@@ -4568,6 +4610,43 @@ fn execute_tab_menu_action(
             spaces::move_tab(app, id, &action[spaces::TAB_MENU_MOVE.len()..])
         }
         _ => rejected_operation(),
+    }
+}
+
+fn read_system_clipboard_text() -> Option<String> {
+    #[cfg(target_os = "windows")]
+    {
+        use windows::Win32::Foundation::HGLOBAL;
+        use windows::Win32::System::DataExchange::{CloseClipboard, GetClipboardData, OpenClipboard};
+        use windows::Win32::System::Memory::{GlobalLock, GlobalUnlock};
+        const CF_UNICODETEXT: u32 = 13;
+        unsafe {
+            if OpenClipboard(None).is_err() {
+                return None;
+            }
+            let result = (|| {
+                let handle = GetClipboardData(CF_UNICODETEXT).ok()?;
+                let hglobal = HGLOBAL(handle.0);
+                let ptr = GlobalLock(hglobal) as *const u16;
+                if ptr.is_null() {
+                    return None;
+                }
+                let mut len = 0usize;
+                while len < 8192 && *ptr.add(len) != 0 {
+                    len += 1;
+                }
+                let slice = std::slice::from_raw_parts(ptr, len);
+                let text = String::from_utf16_lossy(slice);
+                let _ = GlobalUnlock(hglobal);
+                Some(text)
+            })();
+            let _ = CloseClipboard();
+            result
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        None
     }
 }
 

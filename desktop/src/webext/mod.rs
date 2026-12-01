@@ -110,6 +110,9 @@ struct Entry {
     /// Its button sits in the address field rather than in the tray.
     #[serde(default)]
     pinned: bool,
+    /// Original unpacked folder path on disk for one-click developer reloads.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    source_path: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, specta::Type)]
@@ -770,6 +773,50 @@ pub(crate) fn dropped_package(paths: &[PathBuf]) -> Option<String> {
         _ => path.join("manifest.json").is_file(),
     };
     package.then(|| path.to_string_lossy().into_owned())
+}
+
+/// Reloads one sideloaded extension from its linked source folder (or opens
+/// a folder picker once if no source path was stored yet).
+pub(crate) async fn reload_from_folder(app: tauri::AppHandle, id: String) {
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    {
+        if shutdown_started(&app) {
+            return;
+        }
+        let (Some(shell), Some(extensions)) = (
+            app.try_state::<Handle>(),
+            app.try_state::<WebExtensions>(),
+        ) else {
+            return;
+        };
+        let _ = imp::reload_from_folder(&app, &shell, &extensions, &id).await;
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        let _ = (app, id);
+    }
+}
+
+/// Reloads all sideloaded extensions in the active profile that have a saved
+/// source folder path on disk.
+pub(crate) async fn reload_all_from_folders(app: tauri::AppHandle) {
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    {
+        if shutdown_started(&app) {
+            return;
+        }
+        let (Some(shell), Some(extensions)) = (
+            app.try_state::<Handle>(),
+            app.try_state::<WebExtensions>(),
+        ) else {
+            return;
+        };
+        let _ = imp::reload_all_from_folders(&shell, &extensions).await;
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        let _ = app;
+    }
 }
 
 #[cfg(any(target_os = "macos", target_os = "windows"))]
