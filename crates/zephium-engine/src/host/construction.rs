@@ -1638,8 +1638,14 @@ try{{
     var resolved=active&&url!=null?toHttpUrl(String(url)):null;
     if(active&&resolved&&resolved!==originUrl){{
       disarmTrap();
+      var res=origPushState.apply(this,arguments);
       openGlance(resolved);
-      return;
+      if(revertTimer)clearTimeout(revertTimer);
+      revertTimer=setTimeout(function(){{
+        revertTimer=0;
+        try{{history.back();}}catch(_){{}}
+      }},0);
+      return res;
     }}
     return origPushState.apply(this,arguments);
   }};
@@ -1749,7 +1755,7 @@ window.addEventListener("click",function(e){{
       }}
     }}
     if(roleLink){{
-      var rlLinks=roleLink.querySelectorAll('a[href*="/status/"]');
+      var rlLinks=roleLink.querySelectorAll('a[href*="/status/"], a[href]');
       var rlUnique=null;
       var rlMulti=false;
       for(var j=0;j<rlLinks.length;j++){{
@@ -1766,7 +1772,20 @@ window.addEventListener("click",function(e){{
         openGlance(rlUnique);
         return;
       }}
-    }}else if(articleEl&&!insideButton){{
+    }}
+    var ytCard=startEl.closest?startEl.closest("ytd-rich-item-renderer,ytd-video-renderer,ytd-compact-video-renderer,ytd-grid-video-renderer,yt-lockup-view-model,ytd-reel-item-renderer"):null;
+    if(ytCard&&!insideButton){{
+      var ytLink=ytCard.querySelector('a#video-title-link[href],a#video-title[href],a#thumbnail[href],a[href*="/watch"],a[href*="/shorts/"]');
+      var ytUrl=ytLink?toHttpUrl(ytLink.href):null;
+      if(ytUrl){{
+        e.preventDefault();
+        e.stopPropagation();
+        e.stopImmediatePropagation();
+        openGlance(ytUrl);
+        return;
+      }}
+    }}
+    if(articleEl&&!insideButton){{
       var times=articleEl.querySelectorAll('a[href*="/status/"] time');
       for(var k=0;k<times.length;k++){{
         var tl=times[k].closest("a[href]");
@@ -1780,6 +1799,15 @@ window.addEventListener("click",function(e){{
             return;
           }}
         }}
+      }}
+      var statusA=articleEl.querySelector('a[href*="/status/"]');
+      var statusUrl=statusA?toHttpUrl(statusA.href):null;
+      if(statusUrl){{
+        e.preventDefault();
+        e.stopPropagation();
+        e.stopImmediatePropagation();
+        openGlance(statusUrl);
+        return;
       }}
     }}
     e.preventDefault();
