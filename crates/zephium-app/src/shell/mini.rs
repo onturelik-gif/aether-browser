@@ -16,6 +16,9 @@ pub const MINI_GLANCE_GUTTER_LEFT: f64 = 52.0;
 /// Slim top drag strip on Windows so Glance and detached mini windows can be
 /// dragged freely across monitors.
 pub const MINI_GLANCE_TOP_BAR: f64 = 24.0;
+/// Thin outer resize border on Windows so all 4 edges and 4 corners remain
+/// unobstructed by the native content WebView2.
+pub const MINI_RESIZE_BORDER: f64 = 5.0;
 /// The size of the first mini window; later ones open at the size the
 /// person last gave one, for as long as the browser runs.
 pub const MINI_WINDOW_SIZE: Size = Size {
@@ -33,10 +36,10 @@ pub(crate) fn mini_page_region(size: Size) -> Rect {
     #[cfg(target_os = "windows")]
     {
         Rect::new(
-            MINI_GLANCE_GUTTER_LEFT,
+            MINI_GLANCE_GUTTER_LEFT + MINI_RESIZE_BORDER,
             MINI_GLANCE_TOP_BAR,
-            (size.width - MINI_GLANCE_GUTTER_LEFT).max(0.0),
-            (size.height - MINI_GLANCE_TOP_BAR).max(0.0),
+            (size.width - MINI_GLANCE_GUTTER_LEFT - 2.0 * MINI_RESIZE_BORDER).max(0.0),
+            (size.height - MINI_GLANCE_TOP_BAR - MINI_RESIZE_BORDER).max(0.0),
         )
     }
     #[cfg(not(target_os = "windows"))]
@@ -1243,10 +1246,16 @@ mod tests {
         let region = mini_page_region(Size::new(760.0, 640.0));
         #[cfg(target_os = "windows")]
         {
-            assert_eq!(region.x, MINI_GLANCE_GUTTER_LEFT);
+            assert_eq!(region.x, MINI_GLANCE_GUTTER_LEFT + MINI_RESIZE_BORDER);
             assert_eq!(region.y, MINI_GLANCE_TOP_BAR);
-            assert_eq!(region.width, 760.0 - MINI_GLANCE_GUTTER_LEFT);
-            assert_eq!(region.height, 640.0 - MINI_GLANCE_TOP_BAR);
+            assert_eq!(
+                region.width,
+                760.0 - MINI_GLANCE_GUTTER_LEFT - 2.0 * MINI_RESIZE_BORDER
+            );
+            assert_eq!(
+                region.height,
+                640.0 - MINI_GLANCE_TOP_BAR - MINI_RESIZE_BORDER
+            );
             let tiny = mini_page_region(Size::new(10.0, 0.0));
             assert_eq!((tiny.width, tiny.height), (0.0, 0.0));
         }

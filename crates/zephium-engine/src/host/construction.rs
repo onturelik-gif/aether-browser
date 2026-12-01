@@ -1626,6 +1626,77 @@ document.addEventListener("auxclick",function(e){{
   e.stopPropagation();
   try{{origOpen.call(window,u,"_blank","popup,width=945,height=645");}}catch(_){{}}
 }},true);
+(function(){{
+  if(window!==window.top)return;
+  var dz=null;
+  var draggedUrl=null;
+  function ensureDropZone(){{
+    if(dz)return dz;
+    var el=document.createElement("div");
+    el.setAttribute("data-aether-glance-drop","1");
+    el.style.cssText="position:fixed;right:14px;top:50%;transform:translateY(-50%);z-index:2147483647;width:116px;padding:14px 10px;border-radius:16px;background:rgba(18,20,27,0.92);color:#f1f5f9;border:1.5px dashed rgba(129,140,248,0.72);box-shadow:0 12px 32px rgba(0,0,0,0.48);display:none;flex-direction:column;align-items:center;justify-content:center;gap:6px;font:600 12px/1.3 -apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;text-align:center;user-select:none;transition:transform 120ms ease,border-color 120ms ease,background-color 120ms ease;";
+    el.innerHTML='<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#818cf8" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="pointer-events:none"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M9 4v16"/></svg><span style="pointer-events:none">Glance\u2019ta a\u00e7</span>';
+    el.addEventListener("dragenter",function(e){{
+      if(!draggedUrl)return;
+      e.preventDefault();
+      e.stopPropagation();
+      el.style.borderStyle="solid";
+      el.style.borderColor="#38bdf8";
+      el.style.background="rgba(30,41,59,0.96)";
+      el.style.transform="translateY(-50%) scale(1.05)";
+    }});
+    el.addEventListener("dragover",function(e){{
+      if(!draggedUrl)return;
+      e.preventDefault();
+      e.stopPropagation();
+      if(e.dataTransfer)e.dataTransfer.dropEffect="copy";
+    }});
+    el.addEventListener("dragleave",function(){{
+      el.style.borderStyle="dashed";
+      el.style.borderColor="rgba(129,140,248,0.72)";
+      el.style.background="rgba(18,20,27,0.92)";
+      el.style.transform="translateY(-50%)";
+    }});
+    el.addEventListener("drop",function(e){{
+      e.preventDefault();
+      e.stopPropagation();
+      var u=draggedUrl;
+      hideDropZone();
+      if(u)openGlance(u);
+    }});
+    (document.documentElement||document.body).appendChild(el);
+    dz=el;
+    return el;
+  }}
+  function showDropZone(url){{
+    draggedUrl=url;
+    var el=ensureDropZone();
+    el.style.borderStyle="dashed";
+    el.style.borderColor="rgba(129,140,248,0.72)";
+    el.style.background="rgba(18,20,27,0.92)";
+    el.style.transform="translateY(-50%)";
+    el.style.display="flex";
+  }}
+  function hideDropZone(){{
+    draggedUrl=null;
+    if(dz)dz.style.display="none";
+  }}
+  document.addEventListener("dragstart",function(e){{
+    if(e.dataTransfer&&e.dataTransfer.types){{
+      var types=Array.from(e.dataTransfer.types);
+      if(types.indexOf("Files")!==-1)return;
+    }}
+    var a=findLink(e.target,e.composedPath?e.composedPath():null);
+    if(!a)return;
+    var u=toHttpUrl(a.getAttribute("href")||a.href);
+    if(!u)return;
+    showDropZone(u);
+  }},true);
+  document.addEventListener("dragend",hideDropZone,true);
+  document.addEventListener("drop",hideDropZone,false);
+  window.addEventListener("blur",hideDropZone);
+  document.addEventListener("keydown",function(e){{if(e.key==="Escape")hideDropZone();}},true);
+}})();
 function isTrapActive(){{
   return trapUntil>0&&performance.now()<=trapUntil;
 }}

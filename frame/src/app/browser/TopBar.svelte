@@ -262,6 +262,75 @@
 
   $effect(() => () => drag.abandon());
 
+  function hasLinkDrag(dt: DataTransfer | null): boolean {
+    if (!dt || groupDragKey !== null) return false;
+    const types = Array.from(dt.types ?? []);
+    if (types.includes("Files")) return false;
+    return types.includes("text/uri-list") || types.includes("text/plain");
+  }
+
+  function extractDroppedUrl(dt: DataTransfer | null): string | null {
+    if (!dt) return null;
+    const uriList = dt.getData("text/uri-list");
+    const candidate = uriList
+      ? uriList
+          .split(/\r?\n/)
+          .map((l) => l.trim())
+          .find((l) => l && !l.startsWith("#")) ?? ""
+      : dt.getData("text/plain").trim();
+    if (!candidate) return null;
+    try {
+      const parsed = new URL(candidate);
+      if (parsed.protocol === "http:" || parsed.protocol === "https:") return parsed.href;
+    } catch {
+      // ignore non-URL text
+    }
+    return null;
+  }
+
+  function onStripDragOver(e: DragEvent) {
+    if (!hasLinkDrag(e.dataTransfer)) return;
+    e.preventDefault();
+    if (e.dataTransfer) e.dataTransfer.dropEffect = "copy";
+    const target = computeTabDrop(e.clientX, new Set());
+    tabDropBefore = target.before;
+    tabDropAtEnd = target.atEnd;
+  }
+
+  function onStripDragLeave(e: DragEvent) {
+    if (!hasLinkDrag(e.dataTransfer)) return;
+    const next = e.relatedTarget as Node | null;
+    if (next && (e.currentTarget as HTMLElement).contains(next)) return;
+    tabDropBefore = null;
+    tabDropAtEnd = false;
+  }
+
+  async function onStripDrop(e: DragEvent) {
+    if (groupDragKey !== null) return;
+    const url = extractDroppedUrl(e.dataTransfer);
+    const target = computeTabDrop(e.clientX, new Set());
+    tabDropBefore = null;
+    tabDropAtEnd = false;
+    if (!url) return;
+    e.preventDefault();
+    const prevIds = new Set(tabs.tabs().map((t) => t.id));
+    await commands.tabsOpen();
+    let createdId: string | null = null;
+    for (let i = 0; i < 20; i++) {
+      const created = tabs.tabs().find((t) => !prevIds.has(t.id));
+      if (created) {
+        createdId = created.id;
+        break;
+      }
+      await new Promise((r) => setTimeout(r, 25));
+    }
+    if (!createdId) return;
+    tabs.navigate(createdId, url);
+    if (target.before) {
+      void tabDrag.move(createdId, false, target.before);
+    }
+  }
+
   const STORAGE_PREFIX = "aether.group.name:";
 
   function groupLabel(key: string, fallback: string): string {
@@ -774,6 +843,9 @@
     class="topbar-tabs-row"
     data-tauri-drag-region
     {...stripMiddleClick}
+    ondragover={onStripDragOver}
+    ondragleave={onStripDragLeave}
+    ondrop={onStripDrop}
     oncontextmenu={(e) => {
       const target = e.target as HTMLElement | null;
       if (target?.closest(".topbar-tab") || target?.closest(".topbar-group-chip") || target?.closest(".topbar-space-chip")) return;

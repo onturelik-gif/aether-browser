@@ -29,7 +29,15 @@
     onAction(intent);
   }
 
-  type ResizeDir = "East" | "South" | "SouthEast" | "West" | "SouthWest";
+  type ResizeDir =
+    | "North"
+    | "South"
+    | "East"
+    | "West"
+    | "NorthEast"
+    | "NorthWest"
+    | "SouthEast"
+    | "SouthWest";
   function startResize(dir: ResizeDir, event: PointerEvent) {
     if (event.button !== 0) return;
     event.preventDefault();
@@ -122,17 +130,23 @@
     <span class="glance-drag-pill" data-tauri-drag-region aria-hidden="true"></span>
   </div>
 
-  <!-- Frameless transparent window resize handles -->
+  <!-- Frameless transparent window resize handles (all 4 edges + 4 corners) -->
+  <!-- svelte-ignore a11y_no_static_element_interactions -->
+  <div class="glance-resize glance-resize-n" onpointerdown={(e) => startResize("North", e)}></div>
   <!-- svelte-ignore a11y_no_static_element_interactions -->
   <div class="glance-resize glance-resize-e" onpointerdown={(e) => startResize("East", e)}></div>
   <!-- svelte-ignore a11y_no_static_element_interactions -->
   <div class="glance-resize glance-resize-s" onpointerdown={(e) => startResize("South", e)}></div>
   <!-- svelte-ignore a11y_no_static_element_interactions -->
-  <div class="glance-resize glance-resize-se" onpointerdown={(e) => startResize("SouthEast", e)}></div>
-  <!-- svelte-ignore a11y_no_static_element_interactions -->
   <div class="glance-resize glance-resize-w" onpointerdown={(e) => startResize("West", e)}></div>
   <!-- svelte-ignore a11y_no_static_element_interactions -->
-  <div class="glance-resize glance-resize-sw" onpointerdown={(e) => startResize("SouthWest", e)}></div>
+  <div class="glance-resize glance-resize-corner glance-resize-nw" onpointerdown={(e) => startResize("NorthWest", e)}></div>
+  <!-- svelte-ignore a11y_no_static_element_interactions -->
+  <div class="glance-resize glance-resize-corner glance-resize-ne" onpointerdown={(e) => startResize("NorthEast", e)}></div>
+  <!-- svelte-ignore a11y_no_static_element_interactions -->
+  <div class="glance-resize glance-resize-corner glance-resize-se" onpointerdown={(e) => startResize("SouthEast", e)}></div>
+  <!-- svelte-ignore a11y_no_static_element_interactions -->
+  <div class="glance-resize glance-resize-corner glance-resize-sw" onpointerdown={(e) => startResize("SouthWest", e)}></div>
 
   <!-- Hidden presentation-barrier metadata (untouched text nodes, verified by native eval) -->
   {#if tab}
@@ -199,43 +213,65 @@
     z-index: 95;
   }
 
+  .glance-resize-corner {
+    z-index: 98;
+    width: 12px;
+    height: 12px;
+  }
+
+  .glance-resize-n {
+    top: 0;
+    left: 64px;
+    right: 12px;
+    height: 5px;
+    cursor: ns-resize;
+  }
+
   .glance-resize-e {
-    top: 24px;
+    top: 12px;
     right: 0;
-    bottom: 10px;
+    bottom: 12px;
     width: 6px;
     cursor: ew-resize;
   }
 
   .glance-resize-s {
-    left: 58px;
-    right: 10px;
+    left: 64px;
+    right: 12px;
     bottom: 0;
     height: 6px;
     cursor: ns-resize;
   }
 
-  .glance-resize-se {
-    right: 0;
-    bottom: 0;
-    width: 12px;
-    height: 12px;
+  .glance-resize-w {
+    top: 12px;
+    left: 52px;
+    bottom: 12px;
+    width: 6px;
+    cursor: ew-resize;
+  }
+
+  .glance-resize-nw {
+    top: 0;
+    left: 52px;
     cursor: nwse-resize;
   }
 
-  .glance-resize-w {
-    top: 24px;
-    left: 52px;
-    bottom: 10px;
-    width: 6px;
-    cursor: ew-resize;
+  .glance-resize-ne {
+    top: 0;
+    right: 0;
+    cursor: nesw-resize;
+  }
+
+  .glance-resize-se {
+    right: 0;
+    bottom: 0;
+    cursor: nwse-resize;
   }
 
   .glance-resize-sw {
     left: 52px;
     bottom: 0;
-    width: 12px;
-    height: 12px;
     cursor: nesw-resize;
   }
 
