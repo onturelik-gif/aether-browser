@@ -6,6 +6,8 @@
 
   const KEYBOARD_STEP = 12;
   const KEYBOARD_LARGE_STEP = 36;
+  const EDGE_THRESHOLD = 64;
+  const CLOSE_SIZE = 32;
 
   type EdgeSide = "left" | "right" | "top" | "bottom";
 
@@ -15,7 +17,7 @@
   let previousCursor = "";
   let keyboardBusy = false;
   let edgeSide = $state<EdgeSide | null>(null);
-  let hoveredIndex = $state<number | null>(null);
+  let edgePos = $state<{ x: number; y: number } | null>(null);
   let popoverActive = false;
 
   function setDividerPopover(rect: { x: number; y: number; w: number; h: number } | null) {
@@ -34,43 +36,13 @@
 
   function detectEdgeSide(x: number, y: number, vertical: boolean): EdgeSide | null {
     if (vertical) {
-      const margin = Math.max(96, window.innerWidth * 0.09);
-      if (x <= margin) return "left";
-      if (x >= window.innerWidth - margin) return "right";
+      if (x <= EDGE_THRESHOLD) return "left";
+      if (x >= window.innerWidth - EDGE_THRESHOLD) return "right";
       return null;
     }
-    const margin = Math.max(84, window.innerHeight * 0.1);
-    if (y <= margin) return "top";
-    if (y >= window.innerHeight - margin) return "bottom";
+    if (y <= EDGE_THRESHOLD) return "top";
+    if (y >= window.innerHeight - EDGE_THRESHOLD) return "bottom";
     return null;
-  }
-
-  function edgeLabel(side: EdgeSide | null): string {
-    switch (side) {
-      case "left":
-        return "◀ Solu Kapat";
-      case "right":
-        return "Sağı Kapat ▶";
-      case "top":
-        return "▲ Üstü Kapat";
-      case "bottom":
-        return "Altı Kapat ▼";
-      default:
-        return "Split Kapat";
-    }
-  }
-
-  function handleUnsplit(event: MouseEvent, side: EdgeSide | null = null) {
-    event.stopPropagation();
-    event.preventDefault();
-    edgeSide = null;
-    hoveredIndex = null;
-    setDividerPopover(null);
-    if (side) {
-      void commands.runCommand(`split.closeSide=${side}`).catch(() => {});
-    } else {
-      void commands.tabsUnsplit();
-    }
   }
 
   const coordinate = (value: number | null): number => value ?? 0;
@@ -111,16 +83,26 @@
     const nextEdge = detectEdgeSide(x, y, activeVertical);
     edgeSide = nextEdge;
     if (nextEdge) {
-      const w = 156;
-      const h = 40;
+      const clampedX = Math.max(
+        8,
+        Math.min(window.innerWidth - CLOSE_SIZE - 8, Math.round(x - CLOSE_SIZE / 2)),
+      );
+      const clampedY = Math.max(
+        8,
+        Math.min(window.innerHeight - CLOSE_SIZE - 8, Math.round(y - CLOSE_SIZE / 2)),
+      );
+      edgePos = { x: clampedX, y: clampedY };
       setDividerPopover({
-        x: Math.max(8, Math.min(window.innerWidth - w - 8, x - w / 2)),
-        y: Math.max(8, Math.min(window.innerHeight - h - 8, y - h / 2)),
-        w,
-        h,
+        x: clampedX,
+        y: clampedY,
+        w: CLOSE_SIZE,
+        h: CLOSE_SIZE,
       });
-    } else if (popoverActive) {
-      setDividerPopover(null);
+    } else {
+      edgePos = null;
+      if (popoverActive) {
+        setDividerPopover(null);
+      }
     }
     animationFrame = requestAnimationFrame(() => {
       animationFrame = 0;
@@ -136,12 +118,13 @@
     }
 
     const closingSide =
-      x !== null && y !== null ? detectEdgeSide(x, y, activeVertical) : edgeSide;
+      x !== null && y !== null ? detectEdgeSide(x, y, activeVertical) : null;
     layout.release(x, y);
     restorePointerState();
     edgeSide = null;
+    edgePos = null;
+    setDividerPopover(null);
     if (closingSide) {
-      setDividerPopover(null);
       void commands.runCommand(`split.closeSide=${closingSide}`).catch(() => {});
     }
   }
@@ -226,11 +209,6 @@
      as the key preserves each hit target while coordinates change, so browser
      pointer capture survives a drag frame. -->
 {#each layout.dividers() as divider, index (index)}
-  {@const pt = center(divider)}
-  {@const currentEdge = edgeSide ?? detectEdgeSide(pt.x, pt.y, divider.vertical)}
-  {@const atEdge = currentEdge !== null}
-  {@const showClose = hoveredIndex === index || atEdge}
-  <!-- svelte-ignore a11y_no_static_element_interactions -->
   <div
     class="group fixed z-40 touch-none"
     style:left={`${coordinate(divider.x)}px`}
@@ -238,21 +216,6 @@
     style:width={`${coordinate(divider.width)}px`}
     style:height={`${coordinate(divider.height)}px`}
     style:cursor={divider.vertical ? "col-resize" : "row-resize"}
-    onpointerenter={() => {
-      hoveredIndex = index;
-      const w = atEdge ? 148 : 34;
-      const h = 34;
-      setDividerPopover({
-        x: Math.max(8, Math.min(window.innerWidth - w - 8, pt.x - w / 2)),
-        y: Math.max(8, Math.min(window.innerHeight - h - 8, pt.y - h / 2)),
-        w,
-        h,
-      });
-    }}
-    onpointerleave={() => {
-      if (hoveredIndex === index) hoveredIndex = null;
-      if (!atEdge) setDividerPopover(null);
-    }}
   >
     <input
       type="range"
@@ -275,62 +238,37 @@
           : "top-1/2 right-0 left-0 h-px -translate-y-1/2"
       }`}
     ></span>
-    {#if showClose}
-      <button
-        type="button"
-        class="split-unsplit-btn"
-        class:expanded={atEdge}
-        title="Sola/sağa sürükleyerek paneli kapat veya tıkla"
-        onpointerdown={(e) => e.stopPropagation()}
-        onclick={(e) => handleUnsplit(e, currentEdge)}
-      >
-        {#if atEdge}
-          <span>{edgeLabel(currentEdge)}</span>
-        {:else}
-          <span aria-hidden="true">×</span>
-        {/if}
-      </button>
-    {/if}
   </div>
 {/each}
 
+{#if edgeSide && edgePos}
+  <div
+    class="split-edge-close"
+    aria-hidden="true"
+    style:left={`${edgePos.x}px`}
+    style:top={`${edgePos.y}px`}
+  >
+    ×
+  </div>
+{/if}
+
 <style>
-  .split-unsplit-btn {
-    position: absolute;
-    left: 50%;
-    top: 50%;
-    transform: translate(-50%, -50%);
+  .split-edge-close {
+    position: fixed;
     z-index: 50;
-    display: inline-flex;
+    width: 32px;
+    height: 32px;
+    display: flex;
     align-items: center;
     justify-content: center;
-    gap: 6px;
-    height: 26px;
-    min-width: 26px;
-    padding: 0 7px;
     border-radius: 999px;
     border: 1px solid rgba(255, 255, 255, 0.22);
-    background: rgba(20, 22, 28, 0.92);
-    color: #f1f5f9;
-    font-size: 13px;
-    font-weight: 600;
+    background: rgba(20, 22, 28, 0.94);
+    color: #f8fafc;
+    font-size: 18px;
+    font-weight: 500;
     line-height: 1;
-    white-space: nowrap;
-    cursor: pointer;
-    box-shadow: 0 4px 14px rgba(0, 0, 0, 0.45);
-    transition: background-color 120ms ease, transform 120ms ease;
-  }
-
-  .split-unsplit-btn.expanded {
-    padding: 0 11px;
-    font-size: 11.5px;
-    border-color: rgba(248, 113, 113, 0.45);
-    background: rgba(30, 20, 24, 0.96);
-    color: #fecaca;
-  }
-
-  .split-unsplit-btn:hover {
-    background: rgba(239, 68, 68, 0.9);
-    color: #ffffff;
+    pointer-events: none;
+    user-select: none;
   }
 </style>

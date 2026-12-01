@@ -7,6 +7,7 @@ pub const KEYS: &[&str] = &[
     "search.suggestions",
     "sidebar.mode",
     "sidebar.width",
+    "sidebar.newtab-pos",
     "ui.accent",
     "ui.material",
     "ui.reduce-motion",
@@ -211,6 +212,12 @@ pub fn value_allowed(key: &str, value: &str) -> bool {
         "sidebar.width" => value
             .parse::<u16>()
             .is_ok_and(|width| (180..=460).contains(&width) && value == width.to_string()),
+        "sidebar.newtab-pos" => {
+            matches!(value, "top" | "bottom")
+                || value
+                    .parse::<u32>()
+                    .is_ok_and(|index| value == index.to_string())
+        }
         "ui.accent" => matches!(
             value,
             "graphite" | "sky" | "sage" | "rose" | "amber" | "teal" | "lavender" | "orchid"
@@ -885,6 +892,17 @@ mod tests {
                 !value_allowed("network.proxy-address", refused),
                 "{refused:?}"
             );
+        }
+    }
+
+    #[test]
+    fn sidebar_newtab_position_allows_top_bottom_or_non_negative_index() {
+        assert!(KEYS.contains(&"sidebar.newtab-pos"));
+        for value in ["top", "bottom", "0", "1", "2", "42"] {
+            assert!(value_allowed("sidebar.newtab-pos", value), "{value:?}");
+        }
+        for value in ["", "middle", "TOP", "-1", "01", "+1", " 1", "1.5"] {
+            assert!(!value_allowed("sidebar.newtab-pos", value), "{value:?}");
         }
     }
 }

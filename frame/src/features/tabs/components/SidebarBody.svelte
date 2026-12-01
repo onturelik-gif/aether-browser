@@ -3,6 +3,7 @@
   import { rememberScroll } from "$shared/ui/scroll-memory";
   import { Add01Icon } from "@hugeicons/core-free-icons";
   import { tabs } from "$domain/tabs";
+  import { preferences } from "$domain/preferences";
   import Icon from "$shared/ui/Icon";
   import type { SidebarEntry } from "../lib/sidebar-model";
   import TabList from "./TabList.svelte";
@@ -42,42 +43,51 @@
   let spacePanelOpen = $state(false);
 
   type NewTabPos = "top" | "bottom" | number;
-  const NEWTAB_POS_KEY = "aether.sidebar.newtab.pos.v1";
 
-  function loadNewTabPos(): NewTabPos {
-    if (typeof localStorage === "undefined") return "top";
-    try {
-      const raw = localStorage.getItem(NEWTAB_POS_KEY);
-      if (raw === "top" || raw === "bottom") return raw;
-      if (raw !== null) {
-        const n = Number(raw);
-        if (Number.isInteger(n) && n >= 0) return n;
-      }
-    } catch {}
+  function parseNewTabPos(raw: string): NewTabPos {
+    if (raw === "top" || raw === "bottom") return raw;
+    if (/^\d+$/.test(raw)) {
+      const n = Number(raw);
+      if (Number.isSafeInteger(n) && n >= 0) return n;
+    }
     return "top";
   }
 
-  let newTabPos = $state<NewTabPos>(loadNewTabPos());
+  let pendingNewTabPos = $state<NewTabPos | null>(null);
+  const newTabPos = $derived<NewTabPos>(
+    pendingNewTabPos ?? parseNewTabPos(preferences.value("sidebar.newtab-pos")),
+  );
   let draggingNewTab = $state(false);
   let dropTargetPos = $state<NewTabPos | null>(null);
   let scrollerEl = $state<HTMLElement>();
   let newTabDragPointer: number | null = null;
+  let newTabDragSlot: HTMLElement | null = null;
   let newTabDragStartY = 0;
   let swallowNewTabClick = false;
 
   function saveNewTabPos(pos: NewTabPos) {
-    newTabPos = pos;
-    try {
-      localStorage.setItem(NEWTAB_POS_KEY, String(pos));
-    } catch {}
+    pendingNewTabPos = pos;
+    void preferences.set("sidebar.newtab-pos", String(pos)).finally(() => {
+      if (pendingNewTabPos === pos) pendingNewTabPos = null;
+    });
+  }
+
+  function detachNewTabWindowListeners() {
+    window.removeEventListener("pointermove", handleNewTabPointerMove);
+    window.removeEventListener("pointerup", handleNewTabPointerUp);
+    window.removeEventListener("pointercancel", handleNewTabPointerCancel);
   }
 
   function handleNewTabPointerDown(e: PointerEvent) {
     if (e.button !== 0 || !spaced) return;
+    if (!(e.target instanceof Element) || !e.target.closest(".new-tab")) return;
     newTabDragPointer = e.pointerId;
+    newTabDragSlot = e.currentTarget as HTMLElement;
     newTabDragStartY = e.clientY;
     swallowNewTabClick = false;
-    (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+    window.addEventListener("pointermove", handleNewTabPointerMove);
+    window.addEventListener("pointerup", handleNewTabPointerUp);
+    window.addEventListener("pointercancel", handleNewTabPointerCancel);
   }
 
   function handleNewTabPointerMove(e: PointerEvent) {
@@ -85,6 +95,9 @@
     if (!draggingNewTab && Math.abs(e.clientY - newTabDragStartY) > 6) {
       draggingNewTab = true;
       swallowNewTabClick = true;
+      try {
+        newTabDragSlot?.setPointerCapture(e.pointerId);
+      } catch {}
     }
     if (draggingNewTab) {
       dropTargetPos = computeNewTabDrop(e.clientY);
@@ -93,9 +106,12 @@
 
   function handleNewTabPointerUp(e: PointerEvent) {
     if (e.pointerId !== newTabDragPointer) return;
-    const el = e.currentTarget as HTMLElement;
-    if (el.hasPointerCapture(e.pointerId)) el.releasePointerCapture(e.pointerId);
+    detachNewTabWindowListeners();
+    if (newTabDragSlot?.hasPointerCapture(e.pointerId)) {
+      newTabDragSlot.releasePointerCapture(e.pointerId);
+    }
     newTabDragPointer = null;
+    newTabDragSlot = null;
     if (draggingNewTab) {
       const finalPos = computeNewTabDrop(e.clientY);
       saveNewTabPos(finalPos);
@@ -109,10 +125,20 @@
 
   function handleNewTabPointerCancel(e: PointerEvent) {
     if (e.pointerId !== newTabDragPointer) return;
+    detachNewTabWindowListeners();
+    if (newTabDragSlot?.hasPointerCapture(e.pointerId)) {
+      newTabDragSlot.releasePointerCapture(e.pointerId);
+    }
     newTabDragPointer = null;
+    newTabDragSlot = null;
     draggingNewTab = false;
     dropTargetPos = null;
+    swallowNewTabClick = false;
   }
+
+  $effect(() => () => {
+    detachNewTabWindowListeners();
+  });
 
   function computeNewTabDrop(clientY: number): NewTabPos {
     if (!scrollerEl) return "top";
@@ -198,9 +224,6 @@
     data-cascade
     style:--cascade={0}
     onpointerdown={handleNewTabPointerDown}
-    onpointermove={handleNewTabPointerMove}
-    onpointerup={handleNewTabPointerUp}
-    onpointercancel={handleNewTabPointerCancel}
   >
     <button
       type="button"
