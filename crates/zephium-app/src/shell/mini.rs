@@ -13,6 +13,9 @@ pub const MINI_TOOLBAR_HEIGHT: f64 = 40.0;
 /// Transparent left gutter on Windows where Zen-style Glance circular controls
 /// (`×`, `⤢`, `◫`) float outside the rounded webpage bubble.
 pub const MINI_GLANCE_GUTTER_LEFT: f64 = 52.0;
+/// Slim top drag strip on Windows so Glance and detached mini windows can be
+/// dragged freely across monitors.
+pub const MINI_GLANCE_TOP_BAR: f64 = 24.0;
 /// The size of the first mini window; later ones open at the size the
 /// person last gave one, for as long as the browser runs.
 pub const MINI_WINDOW_SIZE: Size = Size {
@@ -23,17 +26,17 @@ pub const MINI_WINDOW_SIZE: Size = Size {
 pub const MINI_PAGE_INSET: f64 = 0.0;
 
 /// Where a mini window's page sits in a window of `size`:
-/// - On Windows: pure full-height rounded bubble starting right after the
-///   52px transparent left button gutter (zero top titlebar).
+/// - On Windows: rounded bubble starting after the 52px transparent left
+///   button gutter and below the slim 24px top drag bar.
 /// - On macOS/Linux: under the toolbar.
 pub(crate) fn mini_page_region(size: Size) -> Rect {
     #[cfg(target_os = "windows")]
     {
         Rect::new(
             MINI_GLANCE_GUTTER_LEFT,
-            0.0,
+            MINI_GLANCE_TOP_BAR,
             (size.width - MINI_GLANCE_GUTTER_LEFT).max(0.0),
-            size.height.max(0.0),
+            (size.height - MINI_GLANCE_TOP_BAR).max(0.0),
         )
     }
     #[cfg(not(target_os = "windows"))]
@@ -1137,9 +1140,9 @@ mod tests {
         #[cfg(target_os = "windows")]
         {
             assert_eq!(region.x, MINI_GLANCE_GUTTER_LEFT);
-            assert_eq!(region.y, 0.0);
+            assert_eq!(region.y, MINI_GLANCE_TOP_BAR);
             assert_eq!(region.width, 760.0 - MINI_GLANCE_GUTTER_LEFT);
-            assert_eq!(region.height, 640.0);
+            assert_eq!(region.height, 640.0 - MINI_GLANCE_TOP_BAR);
             let tiny = mini_page_region(Size::new(10.0, 0.0));
             assert_eq!((tiny.width, tiny.height), (0.0, 0.0));
         }

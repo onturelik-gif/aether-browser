@@ -103,6 +103,11 @@
     {/if}
   </div>
 
+  <!-- Slim 24px top drag bar so both Glance and detached windows can be moved freely -->
+  <div class="glance-drag-bar" data-tauri-drag-region title="Pencereyi sürükle">
+    <span class="glance-drag-pill" data-tauri-drag-region aria-hidden="true"></span>
+  </div>
+
   <!-- Hidden presentation-barrier metadata (untouched text nodes, verified by native eval) -->
   {#if tab}
     <div
@@ -125,6 +130,41 @@
     pointer-events: none;
     user-select: none;
     -webkit-user-select: none;
+  }
+
+  .glance-drag-bar {
+    position: fixed;
+    top: 0;
+    left: 52px;
+    right: 0;
+    height: 24px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    pointer-events: auto;
+    cursor: grab;
+    z-index: 90;
+    border-top-left-radius: 14px;
+    border-top-right-radius: 14px;
+    background: rgba(18, 20, 26, 0.92);
+    border-bottom: 1px solid rgba(255, 255, 255, 0.07);
+  }
+
+  .glance-drag-bar:active {
+    cursor: grabbing;
+  }
+
+  .glance-drag-pill {
+    width: 44px;
+    height: 4px;
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.24);
+    transition: background-color 120ms ease, width 120ms ease;
+  }
+
+  .glance-drag-bar:hover .glance-drag-pill {
+    width: 58px;
+    background: rgba(255, 255, 255, 0.45);
   }
 
   /* 3 floating circular buttons OUTSIDE the bubble in the 52px transparent left gutter */

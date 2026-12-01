@@ -1505,6 +1505,14 @@ impl EngineHost {
                     return wry::NewWindowResponse::Deny;
                 }
                 if features.user_initiated
+                    && features
+                        .size
+                        .is_some_and(|s| (s.width - 918.0).abs() < 2.0 && (s.height - 618.0).abs() < 2.0)
+                {
+                    features.foreground = false;
+                    features.size = None;
+                }
+                if features.user_initiated
                     && popup_app_link(&url, true, zephium_core::navigation::AppLinkSource::Unknown)
                 {
                     return wry::NewWindowResponse::Deny;
@@ -1603,6 +1611,21 @@ function toHttpUrl(raw){{
 function openGlance(url){{
   try{{origOpen.call(window,url,"_blank","popup,width=917,height=617");}}catch(_){{}}
 }}
+function findLink(target,path){{
+  if(target&&target.closest){{var a=target.closest("a[href]");if(a)return a;}}
+  if(path){{for(var i=0;i<path.length;i++){{var n=path[i];if(n&&n.tagName==="A"&&n.getAttribute&&n.getAttribute("href"))return n;}}}}
+  return null;
+}}
+document.addEventListener("auxclick",function(e){{
+  if(e.button!==1||e.altKey||e.metaKey)return;
+  var a=findLink(e.target,e.composedPath?e.composedPath():null);
+  if(!a)return;
+  var u=toHttpUrl(a.getAttribute("href")||a.href);
+  if(!u)return;
+  e.preventDefault();
+  e.stopPropagation();
+  try{{origOpen.call(window,u,"_blank","popup,width=918,height=618");}}catch(_){{}}
+}},true);
 function isTrapActive(){{
   return trapUntil>0&&performance.now()<=trapUntil;
 }}
