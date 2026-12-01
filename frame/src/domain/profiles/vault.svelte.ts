@@ -76,7 +76,9 @@ export async function openVault(pin?: string): Promise<"ok" | "wrong_pin" | "err
     }
     return "ok";
   }
-  await preferences.set("vault.profile-id", vault.id);
+  if (preferences.value("vault.profile-id") !== vault.id) {
+    void preferences.set("vault.profile-id", vault.id);
+  }
   await profiles.switchTo(vault.id);
   return "ok";
 }

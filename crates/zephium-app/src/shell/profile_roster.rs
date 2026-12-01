@@ -305,9 +305,12 @@ impl Shell {
         }
         self.remember_space_left();
         self.engine.cancel_automatic_pip();
+        // Keep the leaving profile's WebViews warm (just mark inactive so commit()
+        // hides them) instead of hibernating/destroying them, making profile and
+        // Vault switching instantaneous on return.
         for id in self.items.view_ids() {
             if self.profile_of_item(id) == Some(leaving) {
-                effects.extend(self.items.hibernate(id));
+                self.items.set_lifecycle(id, Lifecycle::Inactive);
             }
         }
         if let Some(window) = self.windows.focused_mut() {
