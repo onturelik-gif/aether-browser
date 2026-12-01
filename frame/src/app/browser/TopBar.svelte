@@ -180,6 +180,17 @@
     setTimeout(() => {
       bmSwallowClick = false;
     }, 0);
+    const outsideWindow =
+      e.clientX < -16 ||
+      e.clientX > window.innerWidth + 16 ||
+      e.clientY < -16 ||
+      e.clientY > window.innerHeight + 16;
+    if (outsideWindow) {
+      const sx = Math.round(window.screenX + e.clientX);
+      const sy = Math.round(window.screenY + e.clientY);
+      void commands.runCommand(`tab.detach=${cur.id},${sx},${sy}`).catch(() => {});
+      return;
+    }
     const barBottom = headerEl?.getBoundingClientRect().bottom ?? 108;
     if (e.clientY > barBottom + 12) {
       tabs.dropTab(cur.id, e.clientX, e.clientY);
@@ -205,7 +216,18 @@
         }
         return;
       }
-      const barBottom = headerEl?.getBoundingClientRect().bottom ?? 108;
+      const outsideWindow =
+      e.clientX < -16 ||
+      e.clientX > window.innerWidth + 16 ||
+      e.clientY < -16 ||
+      e.clientY > window.innerHeight + 16;
+    if (outsideWindow) {
+      const sx = Math.round(window.screenX + e.clientX);
+      const sy = Math.round(window.screenY + e.clientY);
+      void commands.runCommand(`tab.detach=${cur.id},${sx},${sy}`).catch(() => {});
+      return;
+    }
+    const barBottom = headerEl?.getBoundingClientRect().bottom ?? 108;
       if (y > barBottom) {
         tabs.dropTab(id, x, y);
         return;

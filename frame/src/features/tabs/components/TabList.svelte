@@ -176,6 +176,14 @@
         void tabDrag.move(id, false, before);
         return;
       }
+      const outsideWindow =
+        x < -16 || x > window.innerWidth + 16 || y < -16 || y > window.innerHeight + 16;
+      if (outsideWindow) {
+        const sx = Math.round(window.screenX + x);
+        const sy = Math.round(window.screenY + y);
+        void commands.runCommand(`tab.detach=${id},${sx},${sy}`).catch(() => {});
+        return;
+      }
       if (page) tabs.dropTab(id, x, y);
     },
   });

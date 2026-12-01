@@ -105,7 +105,7 @@ pub(super) struct MiniState {
 }
 
 /// How a new mini window's page gets its document.
-enum MiniSeed {
+pub(super) enum MiniSeed {
     Navigate(String),
     /// The engine already built the view for a page another page opened.
     Adopt {
@@ -399,7 +399,7 @@ impl Shell {
     /// Makes the window and its page. An adopted view's page takes the
     /// adoption's own id. `None` means nothing opened; an adoption was
     /// answered.
-    fn open_mini_page(
+    pub(super) fn open_mini_page(
         &mut self,
         profile: ProfileId,
         space: SpaceId,

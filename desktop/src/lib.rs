@@ -4343,6 +4343,17 @@ fn execute_command_or(
         });
         return accepted_ui_operation();
     }
+    if let Some(arg) = id.strip_prefix("tab.detach=") {
+        let mut parts = arg.split(',');
+        let _tab = parts.next();
+        if let (Some(sx), Some(sy)) = (
+            parts.next().and_then(|s| s.trim().parse::<i32>().ok()),
+            parts.next().and_then(|s| s.trim().parse::<i32>().ok()),
+        ) {
+            mini::set_pending_detach_pos(sx, sy);
+        }
+        return shell();
+    }
     if id == "address.pasteAndGo" {
         let Some(text) = read_system_clipboard_text() else {
             return rejected_operation();

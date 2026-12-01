@@ -41,6 +41,62 @@
   const rangeOrder = $derived([...pinnedOrder, ...todayOrder]);
   let spacePanelOpen = $state(false);
 
+  type NewTabPos = "top" | "bottom" | number;
+  const NEWTAB_POS_KEY = "aether.sidebar.newtab.pos.v1";
+
+  function loadNewTabPos(): NewTabPos {
+    if (typeof localStorage === "undefined") return "top";
+    try {
+      const raw = localStorage.getItem(NEWTAB_POS_KEY);
+      if (raw === "top" || raw === "bottom") return raw;
+      if (raw !== null) {
+        const n = Number(raw);
+        if (Number.isInteger(n) && n >= 0) return n;
+      }
+    } catch {}
+    return "top";
+  }
+
+  let newTabPos = $state<NewTabPos>(loadNewTabPos());
+  let draggingNewTab = $state(false);
+  let dropTargetPos = $state<NewTabPos | null>(null);
+  let scrollerEl = $state<HTMLElement>();
+
+  function saveNewTabPos(pos: NewTabPos) {
+    newTabPos = pos;
+    try {
+      localStorage.setItem(NEWTAB_POS_KEY, String(pos));
+    } catch {}
+  }
+
+  function computeNewTabDrop(clientY: number): NewTabPos {
+    if (!scrollerEl) return "top";
+    const todayItems = Array.from(
+      scrollerEl.querySelectorAll<HTMLElement>('[data-section="today"] [data-tab-id], [data-section="today"] li'),
+    );
+    if (todayItems.length === 0) {
+      const rect = scrollerEl.getBoundingClientRect();
+      return clientY > rect.top + rect.height / 2 ? "bottom" : "top";
+    }
+    for (let i = 0; i < todayItems.length; i++) {
+      const rect = todayItems[i]!.getBoundingClientRect();
+      if (clientY < rect.top + rect.height / 2) {
+        return i === 0 ? "top" : i;
+      }
+    }
+    return "bottom";
+  }
+
+  const todaySplitIndex = $derived(
+    typeof newTabPos === "number" ? Math.min(Math.max(0, newTabPos), today.length) : 0,
+  );
+  const todayBefore = $derived(
+    typeof newTabPos === "number" ? today.slice(0, todaySplitIndex) : [],
+  );
+  const todayAfter = $derived(
+    typeof newTabPos === "number" ? today.slice(todaySplitIndex) : [],
+  );
+
   // Private browsing keeps one space, so it has no switcher.
   const spaced = $derived(tabs.profile()?.kind !== "incognito" && tabs.activeSpace() !== undefined);
   const order = $derived(tabs.spaces().map((space) => space.id));
@@ -87,26 +143,52 @@
   "these stay" without spending a row on a word, and the rows themselves carry
   the difference by having no close control.
 -->
+{#snippet newTabButton(withExtras: boolean)}
+  <!-- svelte-ignore a11y_no_static_element_interactions -->
+  <div
+    class="new-tab-slot"
+    class:is-dragging={draggingNewTab}
+    data-cascade
+    style:--cascade={0}
+    draggable="true"
+    ondragstart={(e) => {
+      draggingNewTab = true;
+      dropTargetPos = newTabPos;
+      if (e.dataTransfer) {
+        e.dataTransfer.effectAllowed = "move";
+        e.dataTransfer.setData("text/x-aether-newtab", "1");
+      }
+    }}
+    ondragend={() => {
+      if (draggingNewTab && dropTargetPos !== null) {
+        saveNewTabPos(dropTargetPos);
+      }
+      draggingNewTab = false;
+      dropTargetPos = null;
+    }}
+  >
+    <button
+      type="button"
+      class="new-tab"
+      title="Yeni Sekme · Sürükleyerek konumunu değiştir"
+      onclick={tabs.open}
+    >
+      <Icon icon={Add01Icon} size={16} />
+      <span>{m.new_tab()}</span>
+    </button>
+    {#if withExtras}{@render extras?.()}{/if}
+  </div>
+{/snippet}
+
 <!-- Opening a tab never scrolls away with the tabs it adds to. -->
 {#if spaced}
   <SpaceBar {extras} onOpenChange={(open) => (spacePanelOpen = open)} />
-  <div class="new-tab-slot" data-cascade style:--cascade={0}>
-    <button type="button" class="new-tab" onclick={tabs.open}>
-      <Icon icon={Add01Icon} size={16} />
-      <span>{m.new_tab()}</span>
-    </button>
-  </div>
-{:else}<div
-    class="new-tab-slot"
-    data-cascade
-    style:--cascade={0}
-  >
-    <button type="button" class="new-tab" onclick={tabs.open}>
-      <Icon icon={Add01Icon} size={16} />
-      <span>{m.new_tab()}</span>
-    </button>
-    {@render extras?.()}
-  </div>{/if}
+  {#if newTabPos === "top"}
+    {@render newTabButton(false)}
+  {/if}
+{:else}
+  {@render newTabButton(true)}
+{/if}
 
 <div
   bind:this={stage}
@@ -115,7 +197,9 @@
 >
   <div bind:this={sheet} class="space-sheet">
     {#if peeking && before}<SpacePeek space={before} side="prev" />{/if}
+    <!-- svelte-ignore a11y_no_static_element_interactions -->
     <div
+      bind:this={scrollerEl}
       data-sheet="current"
       data-tabs-drop
       data-under-panel
@@ -123,7 +207,24 @@
       class="tab-scroller scroll-edges"
       data-glide-scroller
       {...backgroundClick}
+      ondragover={(e) => {
+        if (!draggingNewTab) return;
+        e.preventDefault();
+        dropTargetPos = computeNewTabDrop(e.clientY);
+      }}
+      ondrop={(e) => {
+        if (!draggingNewTab) return;
+        e.preventDefault();
+        const pos = computeNewTabDrop(e.clientY);
+        saveNewTabPos(pos);
+        draggingNewTab = false;
+        dropTargetPos = null;
+      }}
     >
+      {#if draggingNewTab && dropTargetPos === "top"}
+        <div class="newtab-drop-line" aria-hidden="true"></div>
+      {/if}
+
       <TabList
         {selection}
         {rangeOrder}
@@ -141,18 +242,58 @@
         <div class="tab-divider" aria-hidden="true"></div>
       {/if}
 
-      <TabList
-        {selection}
-        {rangeOrder}
-        onVisibleOrder={(order) => (todayOrder = order)}
-        selectionEscapeBlocked={spacePanelOpen}
-        entries={today}
-        section="today"
-        label={m.open_tabs()}
-        cascadeFrom={pinned.length + 1}
-        {splitting}
-        {onSelect}
-      />
+      {#if spaced && typeof newTabPos === "number"}
+        {#if todayBefore.length > 0}
+          <TabList
+            {selection}
+            {rangeOrder}
+            onVisibleOrder={(order) => (todayOrder = order)}
+            selectionEscapeBlocked={spacePanelOpen}
+            entries={todayBefore}
+            section="today"
+            label={m.open_tabs()}
+            cascadeFrom={pinned.length + 1}
+            {splitting}
+            {onSelect}
+          />
+        {/if}
+        {@render newTabButton(false)}
+        {#if todayAfter.length > 0}
+          <TabList
+            {selection}
+            {rangeOrder}
+            onVisibleOrder={() => {}}
+            selectionEscapeBlocked={spacePanelOpen}
+            entries={todayAfter}
+            section="today"
+            label={m.open_tabs()}
+            cascadeFrom={pinned.length + todayBefore.length + 1}
+            {splitting}
+            {onSelect}
+          />
+        {/if}
+      {:else}
+        <TabList
+          {selection}
+          {rangeOrder}
+          onVisibleOrder={(order) => (todayOrder = order)}
+          selectionEscapeBlocked={spacePanelOpen}
+          entries={today}
+          section="today"
+          label={m.open_tabs()}
+          cascadeFrom={pinned.length + 1}
+          {splitting}
+          {onSelect}
+        />
+      {/if}
+
+      {#if spaced && newTabPos === "bottom"}
+        {@render newTabButton(false)}
+      {/if}
+
+      {#if draggingNewTab && dropTargetPos === "bottom"}
+        <div class="newtab-drop-line" aria-hidden="true"></div>
+      {/if}
     </div>
     <TabSelectionBar {selection} />
     {#if peeking && after}<SpacePeek space={after} side="next" />{/if}
@@ -227,5 +368,16 @@
   .new-tab:hover {
     background: var(--row-hover);
     color: var(--color-label-secondary);
+  }
+
+  .new-tab-slot.is-dragging {
+    opacity: 0.45;
+  }
+
+  .newtab-drop-line {
+    height: 2px;
+    margin: 2px calc(var(--sidebar-inset) + 6px);
+    border-radius: 2px;
+    background: #38bdf8;
   }
 </style>

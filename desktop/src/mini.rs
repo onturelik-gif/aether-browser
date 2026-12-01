@@ -701,10 +701,27 @@ fn build(app: &tauri::AppHandle, opened: MiniOpenedView) -> bool {
     true
 }
 
+static PENDING_DETACH_POS: Mutex<Option<(i32, i32)>> = Mutex::new(None);
+
+pub(crate) fn set_pending_detach_pos(x: i32, y: i32) {
+    if let Ok(mut slot) = PENDING_DETACH_POS.lock() {
+        *slot = Some((x, y));
+    }
+}
+
 /// Centres the first mini window directly over the main browser window (falling
 /// back to screen centre), and steps each further one down and across so none
 /// hides another.
 fn place(app: &tauri::AppHandle, window: &WebviewWindow, id: u64) {
+    if let Some((sx, sy)) = PENDING_DETACH_POS.lock().ok().and_then(|mut g| g.take()) {
+        if let Ok(win_size) = window.outer_size() {
+            let scale = window.scale_factor().unwrap_or(1.0);
+            let px = (f64::from(sx) * scale).round() as i32 - (win_size.width as i32 / 2);
+            let py = (f64::from(sy) * scale).round() as i32 - (24.0 * scale).round() as i32;
+            let _ = window.set_position(tauri::PhysicalPosition::new(px, py));
+            return;
+        }
+    }
     let centered_on_main = app.get_webview_window("main").and_then(|main| {
         let main_pos = main.outer_position().ok()?;
         let main_size = main.outer_size().ok()?;

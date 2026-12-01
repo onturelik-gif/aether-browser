@@ -7,12 +7,14 @@
   const KEYBOARD_STEP = 12;
   const KEYBOARD_LARGE_STEP = 36;
 
+  type EdgeSide = "left" | "right" | "top" | "bottom";
+
   let animationFrame = 0;
   let activePointer: number | null = null;
   let captureTarget: HTMLElement | null = null;
   let previousCursor = "";
   let keyboardBusy = false;
-  let nearEdge = $state(false);
+  let edgeSide = $state<EdgeSide | null>(null);
   let hoveredIndex = $state<number | null>(null);
   let popoverActive = false;
 
@@ -30,22 +32,45 @@
     }
   }
 
-  function isPointNearEdge(x: number, y: number, vertical: boolean): boolean {
+  function detectEdgeSide(x: number, y: number, vertical: boolean): EdgeSide | null {
     if (vertical) {
       const margin = Math.max(150, window.innerWidth * 0.16);
-      return x <= margin || x >= window.innerWidth - margin;
+      if (x <= margin) return "left";
+      if (x >= window.innerWidth - margin) return "right";
+      return null;
     }
     const margin = Math.max(120, window.innerHeight * 0.18);
-    return y <= margin || y >= window.innerHeight - margin;
+    if (y <= margin) return "top";
+    if (y >= window.innerHeight - margin) return "bottom";
+    return null;
   }
 
-  function handleUnsplit(event: MouseEvent) {
+  function edgeLabel(side: EdgeSide | null): string {
+    switch (side) {
+      case "left":
+        return "◀ Solu Kapat";
+      case "right":
+        return "Sağı Kapat ▶";
+      case "top":
+        return "▲ Üstü Kapat";
+      case "bottom":
+        return "Altı Kapat ▼";
+      default:
+        return "Split Kapat";
+    }
+  }
+
+  function handleUnsplit(event: MouseEvent, side: EdgeSide | null = null) {
     event.stopPropagation();
     event.preventDefault();
-    nearEdge = false;
+    edgeSide = null;
     hoveredIndex = null;
     setDividerPopover(null);
-    void commands.tabsUnsplit();
+    if (side) {
+      void commands.runCommand(`split.closeSide=${side}`).catch(() => {});
+    } else {
+      void commands.tabsUnsplit();
+    }
   }
 
   const coordinate = (value: number | null): number => value ?? 0;
@@ -83,7 +108,7 @@
     if (event.pointerId !== activePointer || animationFrame !== 0) return;
 
     const { clientX: x, clientY: y } = event;
-    nearEdge = isPointNearEdge(x, y, activeVertical);
+    edgeSide = detectEdgeSide(x, y, activeVertical);
     animationFrame = requestAnimationFrame(() => {
       animationFrame = 0;
       layout.drag(x, y);
@@ -97,8 +122,15 @@
       animationFrame = 0;
     }
 
+    const closingSide =
+      x !== null && y !== null ? detectEdgeSide(x, y, activeVertical) : edgeSide;
     layout.release(x, y);
     restorePointerState();
+    edgeSide = null;
+    if (closingSide) {
+      setDividerPopover(null);
+      void commands.runCommand(`split.closeSide=${closingSide}`).catch(() => {});
+    }
   }
 
   function handleUp(event: PointerEvent): void {
@@ -182,7 +214,8 @@
      pointer capture survives a drag frame. -->
 {#each layout.dividers() as divider, index (index)}
   {@const pt = center(divider)}
-  {@const atEdge = nearEdge || isPointNearEdge(pt.x, pt.y, divider.vertical)}
+  {@const currentEdge = edgeSide ?? detectEdgeSide(pt.x, pt.y, divider.vertical)}
+  {@const atEdge = currentEdge !== null}
   {@const showClose = hoveredIndex === index || atEdge}
   <!-- svelte-ignore a11y_no_static_element_interactions -->
   <div
@@ -194,8 +227,8 @@
     style:cursor={divider.vertical ? "col-resize" : "row-resize"}
     onpointerenter={() => {
       hoveredIndex = index;
-      const w = atEdge ? 148 : 32;
-      const h = 32;
+      const w = atEdge ? 148 : 34;
+      const h = 34;
       setDividerPopover({
         x: Math.max(8, Math.min(window.innerWidth - w - 8, pt.x - w / 2)),
         y: Math.max(8, Math.min(window.innerHeight - h - 8, pt.y - h / 2)),
@@ -234,14 +267,15 @@
         type="button"
         class="split-unsplit-btn"
         class:expanded={atEdge}
-        title="Split View'ı kapat (sekmeler açık kalır)"
+        title="Sola/sağa sürükleyerek paneli kapat veya tıkla"
         onpointerdown={(e) => e.stopPropagation()}
-        onclick={handleUnsplit}
+        onclick={(e) => handleUnsplit(e, currentEdge)}
       >
         {#if atEdge}
-          <span>Split View'ı Kapat</span>
+          <span>{edgeLabel(currentEdge)}</span>
+        {:else}
+          <span aria-hidden="true">×</span>
         {/if}
-        <span aria-hidden="true">×</span>
       </button>
     {/if}
   </div>

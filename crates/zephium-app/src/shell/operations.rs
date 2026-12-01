@@ -1113,6 +1113,48 @@ impl Shell {
             }
             return operation_result(OperationOutcome::Applied, OperationReason::MutationApplied);
         }
+        if let Some(side) = id.strip_prefix("split.closeSide=") {
+            let keep_id = self.windows.focused().and_then(|win| {
+                let tabs = win.splits.as_ref()?.tabs();
+                if tabs.len() < 2 {
+                    return tabs.first().copied();
+                }
+                match side {
+                    "left" | "top" => tabs.last().copied(),
+                    _ => tabs.first().copied(),
+                }
+            });
+            if let Some(win) = self.windows.focused_mut() {
+                win.splits = None;
+            }
+            let fx = keep_id.map_or_else(Vec::new, |target| self.focus_tab(target));
+            return mutation_result(self.commit(fx));
+        }
+        if let Some(arg) = id.strip_prefix("tab.detach=") {
+            let tab_part = arg.split(',').next().unwrap_or("").trim();
+            let Some(tab_id) = ItemId::parse(tab_part) else {
+                return operation_result(OperationOutcome::Rejected, OperationReason::InvalidInput);
+            };
+            let Some((profile, space)) = self.windows.focused().map(|w| (w.profile, w.space)) else {
+                return operation_result(OperationOutcome::Rejected, OperationReason::NoFocusedWindow);
+            };
+            let Some(url) = self
+                .items
+                .tab(tab_id)
+                .and_then(|tab| tab.url.as_ref().map(|u| u.to_string()))
+                .filter(|u| !u.is_empty())
+            else {
+                return operation_result(OperationOutcome::Rejected, OperationReason::InvalidInput);
+            };
+            if self
+                .open_mini_page(profile, space, super::mini::MiniSeed::Navigate(url))
+                .is_some()
+            {
+                self.close(tab_id);
+                return operation_result(OperationOutcome::Applied, OperationReason::MutationApplied);
+            }
+            return operation_result(OperationOutcome::Rejected, OperationReason::InvalidScope);
+        }
         if id == "glance.close" {
             self.close_glance();
             return operation_result(OperationOutcome::Applied, OperationReason::MutationApplied);
