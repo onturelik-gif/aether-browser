@@ -2,7 +2,8 @@
   import * as m from "$shared/i18n/messages";
   import { rememberScroll } from "$shared/ui/scroll-memory";
   import { Add01Icon } from "@hugeicons/core-free-icons";
-  import { tabs, tabDrag } from "$domain/tabs";
+  import { tabs } from "$domain/tabs";
+  import * as tabDrag from "$session/tab-drag.svelte";
   import { preferences } from "$domain/preferences";
   import { commands } from "$shared/ipc/bindings";
   import Icon from "$shared/ui/Icon";
