@@ -47,6 +47,7 @@
   import FavIcon from "$shared/ui/FavIcon";
   import Icon from "$shared/ui/Icon";
   import { IS_WINDOWS } from "$shared/platform";
+  import { openOnBackgroundMiddleClick } from "$features/tabs/lib/middle-click";
   import * as m from "$shared/i18n/messages";
   import type { Snippet } from "svelte";
   import type { TabView } from "$shared/ipc/bindings";
@@ -76,6 +77,8 @@
   let updateBusy = $derived(
     updateState.state === "installing" || updates.pendingRelaunch(),
   );
+  const stripMiddleClick = openOnBackgroundMiddleClick(tabs.open);
+
   let headerEl = $state<HTMLElement>();
   let tabStripEl = $state<HTMLElement>();
   let bookmarksEl = $state<HTMLElement>();
@@ -707,6 +710,7 @@
   <div
     class="topbar-tabs-row"
     data-tauri-drag-region
+    {...stripMiddleClick}
     oncontextmenu={(e) => {
       const target = e.target as HTMLElement | null;
       if (target?.closest(".topbar-tab") || target?.closest(".topbar-group-chip")) return;
