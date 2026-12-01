@@ -99,6 +99,13 @@
       try {
         await Promise.all([viewListener, presentationListener, uiListener].map(track));
         if (disposed) return;
+        await tick();
+        if (disposed) return;
+        void document.documentElement.getBoundingClientRect();
+        // Show the Glance/mini window and attach its page immediately without
+        // waiting on theme/locale IPC round-trips.
+        await commands.miniReady();
+        if (disposed) return;
         await theme.init();
         if (disposed) return;
         const [motion, language, ...look] = await Promise.all([
@@ -113,11 +120,6 @@
         });
         if (!liveMotion) theme.setReducedMotion(motion === "true");
         if (!liveLanguage) await applyLanguage(language);
-        await tick();
-        if (disposed) return;
-        void document.documentElement.getBoundingClientRect();
-        // Native shows the window only now, so its first frame is drawn.
-        await commands.miniReady();
       } catch {
         // The window stays hidden; closing the app removes it.
         dispose();

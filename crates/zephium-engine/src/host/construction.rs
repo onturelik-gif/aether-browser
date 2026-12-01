@@ -1638,14 +1638,8 @@ try{{
     var resolved=active&&url!=null?toHttpUrl(String(url)):null;
     if(active&&resolved&&resolved!==originUrl){{
       disarmTrap();
-      var res=origPushState.apply(this,arguments);
       openGlance(resolved);
-      if(revertTimer)clearTimeout(revertTimer);
-      revertTimer=setTimeout(function(){{
-        revertTimer=0;
-        try{{history.back();}}catch(_){{}}
-      }},0);
-      return res;
+      return;
     }}
     return origPushState.apply(this,arguments);
   }};
