@@ -1634,14 +1634,14 @@ document.addEventListener("auxclick",function(e){{
     if(dz)return dz;
     var el=document.createElement("div");
     el.setAttribute("data-aether-glance-drop","1");
-    el.style.cssText="position:fixed;right:14px;top:50%;transform:translateY(-50%);z-index:2147483647;width:116px;padding:14px 10px;border-radius:16px;background:rgba(18,20,27,0.92);color:#f1f5f9;border:1.5px dashed rgba(129,140,248,0.72);box-shadow:0 12px 32px rgba(0,0,0,0.48);display:none;flex-direction:column;align-items:center;justify-content:center;gap:6px;font:600 12px/1.3 -apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;text-align:center;user-select:none;transition:transform 120ms ease,border-color 120ms ease,background-color 120ms ease;";
-    el.innerHTML='<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#818cf8" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="pointer-events:none"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M9 4v16"/></svg><span style="pointer-events:none">Glance\u2019ta a\u00e7</span>';
+    el.style.cssText="position:fixed;right:14px;top:50%;transform:translateY(-50%);z-index:2147483647;width:116px;padding:14px 10px;border-radius:16px;background:rgba(18,20,27,0.92);color:rgb(241,245,249);border:1.5px dashed rgba(129,140,248,0.72);box-shadow:0 12px 32px rgba(0,0,0,0.48);display:none;flex-direction:column;align-items:center;justify-content:center;gap:6px;font:600 12px/1.3 -apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;text-align:center;user-select:none;transition:transform 120ms ease,border-color 120ms ease,background-color 120ms ease;";
+    el.innerHTML='<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="rgb(129,140,248)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="pointer-events:none"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M9 4v16"/></svg><span style="pointer-events:none">Glance\u2019ta a\u00e7</span>';
     el.addEventListener("dragenter",function(e){{
       if(!draggedUrl)return;
       e.preventDefault();
       e.stopPropagation();
       el.style.borderStyle="solid";
-      el.style.borderColor="#38bdf8";
+      el.style.borderColor="rgb(56,189,248)";
       el.style.background="rgba(30,41,59,0.96)";
       el.style.transform="translateY(-50%) scale(1.05)";
     }});
