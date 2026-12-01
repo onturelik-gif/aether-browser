@@ -339,6 +339,25 @@ pub(crate) fn install(
     });
 }
 
+#[cfg(target_os = "windows")]
+fn bind_owner_to_main(app: &tauri::AppHandle, window: &WebviewWindow) {
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::UI::WindowsAndMessaging::{SetWindowLongPtrW, GWLP_HWNDPARENT};
+    let Some(main) = app.get_webview_window("main") else {
+        return;
+    };
+    if let (Ok(child_hwnd), Ok(main_hwnd)) = (window.hwnd(), main.hwnd()) {
+        unsafe {
+            SetWindowLongPtrW(
+                HWND(child_hwnd.0),
+                GWLP_HWNDPARENT,
+                main_hwnd.0 as isize,
+            );
+        }
+    }
+    let _ = window.set_always_on_top(false);
+}
+
 /// Temporarily hides or re-shows a mini/Glance window (for example when the
 /// user switches away from or back to Glance's parent tab).
 fn set_visibility(app: &tauri::AppHandle, window_id: u64, visible: bool) {
@@ -358,8 +377,13 @@ fn set_visibility(app: &tauri::AppHandle, window_id: u64, visible: bool) {
                 .and_then(|map| map.get(&window_id))
                 .is_some_and(|(_, pinned)| *pinned);
             if pinned {
-                let _ = window.set_always_on_top(true);
-                let _ = window.set_visible_on_all_workspaces(true);
+                #[cfg(target_os = "windows")]
+                bind_owner_to_main(&handle, &window);
+                #[cfg(not(target_os = "windows"))]
+                {
+                    let _ = window.set_always_on_top(true);
+                    let _ = window.set_visible_on_all_workspaces(true);
+                }
             }
             let _ = window.show();
             let _ = window.set_focus();
@@ -603,8 +627,7 @@ fn build(app: &tauri::AppHandle, opened: MiniOpenedView) -> bool {
             .and_then(|map| map.get(&opened.window))
             .is_some_and(|(_, pinned)| *pinned);
         if pinned {
-            let _ = window.set_always_on_top(true);
-            let _ = window.set_visible_on_all_workspaces(true);
+            bind_owner_to_main(app, &window);
         }
         let _ = window.show();
         let _ = window.set_focus();
@@ -1013,8 +1036,13 @@ pub(crate) fn mini_ready(caller: WebviewWindow, shell: State<'_, Handle>) -> boo
         .and_then(|map| map.get(&window))
         .is_some_and(|(_, pinned)| *pinned);
     if pinned {
-        let _ = caller.set_always_on_top(true);
-        let _ = caller.set_visible_on_all_workspaces(true);
+        #[cfg(target_os = "windows")]
+        bind_owner_to_main(caller.app_handle(), &caller);
+        #[cfg(not(target_os = "windows"))]
+        {
+            let _ = caller.set_always_on_top(true);
+            let _ = caller.set_visible_on_all_workspaces(true);
+        }
     }
     let _ = caller.show();
     let _ = caller.set_focus();
