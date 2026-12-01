@@ -58,12 +58,12 @@ export async function openVault(pin?: string): Promise<"ok" | "wrong_pin" | "err
     void preferences.set("vault.return-profile-id", current.id);
   }
   if (!vault) {
-    const result = await profiles.create(
+    const ok = await profiles.create(
       VAULT_NAME,
       { style: "symbol", color: 4, symbol: 2, photo: null },
       true,
     );
-    if (result.outcome === "rejected" || result.outcome === "failed") {
+    if (!ok) {
       return "error";
     }
     for (let i = 0; i < 20; i++) {

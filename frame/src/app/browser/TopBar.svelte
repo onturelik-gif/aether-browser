@@ -761,7 +761,7 @@
       openStripMenu(e);
     }}
   >
-    {#if !isPrivate && activeSpace}
+    {#if !profiles.inPrivate() && activeSpace}
       <button
         bind:this={spaceChipEl}
         type="button"
@@ -1243,7 +1243,7 @@
   />
 {/if}
 
-{#if spaceOpen && !isPrivate}
+{#if spaceOpen && !profiles.inPrivate()}
   <div
     class="topbar-space-popover"
     role="dialog"
@@ -1257,7 +1257,7 @@
         active={activeSpace?.id ?? null}
         open={spaceOpen}
         onchoose={(id) => {
-          void tabs.activateSpace(id);
+          void tabs.switchSpace(id);
           spaceOpen = false;
           void commands.runCommand("topbar.popover=off").catch(() => {});
         }}
