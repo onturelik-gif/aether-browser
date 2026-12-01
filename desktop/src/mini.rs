@@ -540,7 +540,7 @@ fn build(app: &tauri::AppHandle, opened: MiniOpenedView) -> bool {
         .decorations(false)
         .transparent(true)
         .shadow(false)
-        .resizable(false)
+        .resizable(true)
         .background_color(tauri::utils::config::Color(0, 0, 0, 0))
         .data_directory(factory.runtime.clone())
         .additional_browser_args(crate::PRIVILEGED_WEBVIEW2_BROWSER_ARGS);

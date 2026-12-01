@@ -374,6 +374,14 @@ impl Shell {
         Some((profile, mini.space))
     }
 
+    fn saved_glance_size(&self) -> Option<Size> {
+        let raw = self.store.app_setting("glance.size")?;
+        let (w, h) = raw.split_once('x')?;
+        let width: f64 = w.trim().parse().ok()?;
+        let height: f64 = h.trim().parse().ok()?;
+        admitted_mini_size(Size::new(width, height))
+    }
+
     /// Opens a Glance floating popup bubble centered over the main window,
     /// leaving the background webpage visible on all four sides.
     pub(super) fn open_glance_mini(
@@ -387,15 +395,21 @@ impl Shell {
         } else {
             0.0
         };
-        let size = self.windows.focused().map_or(
-            Size::new(920.0 + gutter, 640.0),
-            |main| {
-                Size::new(
-                    (main.size.width * 0.78).clamp(620.0, 1180.0) + gutter,
-                    (main.size.height * 0.74).clamp(420.0, 760.0),
+        let size = self
+            .mini
+            .size
+            .or_else(|| self.saved_glance_size())
+            .unwrap_or_else(|| {
+                self.windows.focused().map_or(
+                    Size::new(920.0 + gutter, 640.0),
+                    |main| {
+                        Size::new(
+                            (main.size.width * 0.78).clamp(620.0, 1180.0) + gutter,
+                            (main.size.height * 0.74).clamp(420.0, 760.0),
+                        )
+                    },
                 )
-            },
-        );
+            });
         self.open_mini_page_with(profile, space, MiniSeed::Navigate(url), Some(size), true)
     }
 
@@ -534,6 +548,10 @@ impl Shell {
         };
         if mini.attached && !mini.fullscreen.get() {
             self.mini.size = Some(size);
+            let _ = self.store.set_app_setting(
+                "glance.size".into(),
+                format!("{}x{}", size.width.round() as u32, size.height.round() as u32),
+            );
         }
         if let Some(win) = self.windows.get_mut(window) {
             win.size = size;

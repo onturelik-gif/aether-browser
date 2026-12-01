@@ -1,5 +1,6 @@
 <script lang="ts">
   import type { MiniIntent, TabView } from "$shared/ipc/bindings";
+  import { getCurrentWindow } from "@tauri-apps/api/window";
   import * as m from "$shared/i18n/messages";
   import { hostOf } from "../lib/mini-model";
 
@@ -26,6 +27,14 @@
     event.preventDefault();
     event.stopPropagation();
     onAction(intent);
+  }
+
+  type ResizeDir = "East" | "South" | "SouthEast" | "West" | "SouthWest";
+  function startResize(dir: ResizeDir, event: PointerEvent) {
+    if (event.button !== 0) return;
+    event.preventDefault();
+    event.stopPropagation();
+    void getCurrentWindow().startResizeDragging(dir).catch(() => {});
   }
 </script>
 
@@ -108,6 +117,18 @@
     <span class="glance-drag-pill" data-tauri-drag-region aria-hidden="true"></span>
   </div>
 
+  <!-- Frameless transparent window resize handles -->
+  <!-- svelte-ignore a11y_no_static_element_interactions -->
+  <div class="glance-resize glance-resize-e" onpointerdown={(e) => startResize("East", e)}></div>
+  <!-- svelte-ignore a11y_no_static_element_interactions -->
+  <div class="glance-resize glance-resize-s" onpointerdown={(e) => startResize("South", e)}></div>
+  <!-- svelte-ignore a11y_no_static_element_interactions -->
+  <div class="glance-resize glance-resize-se" onpointerdown={(e) => startResize("SouthEast", e)}></div>
+  <!-- svelte-ignore a11y_no_static_element_interactions -->
+  <div class="glance-resize glance-resize-w" onpointerdown={(e) => startResize("West", e)}></div>
+  <!-- svelte-ignore a11y_no_static_element_interactions -->
+  <div class="glance-resize glance-resize-sw" onpointerdown={(e) => startResize("SouthWest", e)}></div>
+
   <!-- Hidden presentation-barrier metadata (untouched text nodes, verified by native eval) -->
   {#if tab}
     <div
@@ -165,6 +186,52 @@
   .glance-drag-bar:hover .glance-drag-pill {
     width: 58px;
     background: rgba(255, 255, 255, 0.45);
+  }
+
+  .glance-resize {
+    position: fixed;
+    pointer-events: auto;
+    z-index: 95;
+  }
+
+  .glance-resize-e {
+    top: 24px;
+    right: 0;
+    bottom: 10px;
+    width: 6px;
+    cursor: ew-resize;
+  }
+
+  .glance-resize-s {
+    left: 58px;
+    right: 10px;
+    bottom: 0;
+    height: 6px;
+    cursor: ns-resize;
+  }
+
+  .glance-resize-se {
+    right: 0;
+    bottom: 0;
+    width: 12px;
+    height: 12px;
+    cursor: nwse-resize;
+  }
+
+  .glance-resize-w {
+    top: 24px;
+    left: 52px;
+    bottom: 10px;
+    width: 6px;
+    cursor: ew-resize;
+  }
+
+  .glance-resize-sw {
+    left: 52px;
+    bottom: 0;
+    width: 12px;
+    height: 12px;
+    cursor: nesw-resize;
   }
 
   /* 3 floating circular buttons OUTSIDE the bubble in the 52px transparent left gutter */
