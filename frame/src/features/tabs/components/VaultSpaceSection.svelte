@@ -17,9 +17,6 @@
   async function handleMainClick() {
     error = "";
     if (active) {
-      busy = true;
-      await vault.leaveVault();
-      busy = false;
       ondone?.();
       return;
     }
@@ -108,7 +105,7 @@
       <span class="vault-text">
         <span class="vault-title">Özel Alan</span>
         <span class="vault-sub">
-          {active ? "Aktif · Normal Alana Dön" : locked ? "Kilitli · Ayrı Oturum" : "Ayrı Oturum & Geçmiş"}
+          {active ? "Aktif · İzole Oturum" : locked ? "Kilitli · Ayrı Oturum" : "Ayrı Oturum & Geçmiş"}
         </span>
       </span>
     </button>

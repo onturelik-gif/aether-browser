@@ -390,6 +390,7 @@
   let profileOpen = $state(false);
   let spaceOpen = $state(false);
   let spaceChipEl = $state<HTMLButtonElement>();
+  let spacePopoverEl = $state<HTMLDivElement>();
   let spacePopoverPos = $state<{ x: number; y: number }>({ x: 8, y: 40 });
   let activeSpace = $derived(tabs.activeSpace());
   let allSpaces = $derived(tabs.spaces());
@@ -406,8 +407,26 @@
     const y = Math.round((rect?.bottom ?? 36) + 4);
     spacePopoverPos = { x, y };
     spaceOpen = true;
-    void commands.runCommand(`topbar.popover=${x},${y},256,340`).catch(() => {});
   }
+
+  $effect(() => {
+    if (!spaceOpen || !spacePopoverEl) return;
+    const syncBounds = () => {
+      if (!spacePopoverEl) return;
+      const r = spacePopoverEl.getBoundingClientRect();
+      if (r.width > 0 && r.height > 0) {
+        void commands
+          .runCommand(
+            `topbar.popover=${Math.floor(r.left)},${Math.floor(r.top)},${Math.ceil(r.width)},${Math.ceil(r.height)}`,
+          )
+          .catch(() => {});
+      }
+    };
+    syncBounds();
+    const ro = new ResizeObserver(syncBounds);
+    ro.observe(spacePopoverEl);
+    return () => ro.disconnect();
+  });
 
   $effect(() => {
     if (!spaceOpen) return;
@@ -1245,6 +1264,7 @@
 
 {#if spaceOpen && !profiles.inPrivate()}
   <div
+    bind:this={spacePopoverEl}
     class="topbar-space-popover"
     role="dialog"
     aria-label="Alanlar ve Özel Alan"
@@ -1728,7 +1748,7 @@
     width: 248px;
     padding: 8px;
     border-radius: 12px;
-    background: color-mix(in srgb, var(--color-surface, #1b1d23) 96%, transparent);
+    background: var(--color-surface, #1b1d23);
     border: 1px solid rgba(255, 255, 255, 0.14);
     box-shadow: 0 12px 32px rgba(0, 0, 0, 0.48);
   }

@@ -4,6 +4,7 @@
   import { Add01Icon, Globe02Icon, PencilEdit02Icon } from "@hugeicons/core-free-icons";
   import type { SpaceView } from "$shared/ipc/bindings";
   import { tabs } from "$domain/tabs";
+  import { vault } from "$domain/profiles";
   import { favicons } from "$domain/favicons";
   import Icon from "$shared/ui/Icon";
   import FavIcon from "$shared/ui/FavIcon";
@@ -107,10 +108,17 @@
     if (held?.pointerId === event.pointerId) held = null;
   }
 
+  let inVault = $derived(vault.inVault());
+
   function choose(event: MouseEvent, id: string) {
     if (held) return;
     if (moved && event.detail > 0) {
       moved = false;
+      return;
+    }
+    if (inVault) {
+      void vault.leaveVault();
+      ondone?.();
       return;
     }
     onchoose(id);
@@ -135,7 +143,7 @@
   data-keys={ctrl || undefined}
 >
   {#each spaces as space, index (space.id)}
-    {@const current = space.id === active}
+    {@const current = !inVault && space.id === active}
     {@const keys = spaceKeys(index)}
     {@const shown = Math.min(space.tabs, 3)}
     <div

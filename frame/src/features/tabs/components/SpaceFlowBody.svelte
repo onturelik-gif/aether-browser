@@ -24,5 +24,6 @@
       onchoose={(id) => flow.choose(id)}
       onedit={(space, rename) => flow.edit(space.id, rename)}
       onnew={() => void flow.make()}
+      ondone={() => flow.dismiss()}
     />{/await}
 {/if}
