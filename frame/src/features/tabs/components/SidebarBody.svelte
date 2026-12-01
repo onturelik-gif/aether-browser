@@ -117,11 +117,13 @@
   function computeNewTabDrop(clientY: number): NewTabPos {
     if (!scrollerEl) return "top";
     const todayItems = Array.from(
-      scrollerEl.querySelectorAll<HTMLElement>('[data-section="today"] [data-tab-id], [data-section="today"] li'),
+      scrollerEl.querySelectorAll<HTMLElement>(
+        ".today-list-wrap [data-zephium-tab-id], .today-list-wrap li",
+      ),
     );
     if (todayItems.length === 0) {
       const rect = scrollerEl.getBoundingClientRect();
-      return clientY > rect.top + rect.height / 2 ? "bottom" : "top";
+      return clientY > rect.top + 44 ? "bottom" : "top";
     }
     for (let i = 0; i < todayItems.length; i++) {
       const rect = todayItems[i]!.getBoundingClientRect();
@@ -278,14 +280,44 @@
         <div class="tab-divider" aria-hidden="true"></div>
       {/if}
 
-      {#if spaced && typeof newTabPos === "number"}
-        {#if todayBefore.length > 0}
+      <div class="today-list-wrap">
+        {#if spaced && typeof newTabPos === "number"}
+          {#if todayBefore.length > 0}
+            <TabList
+              {selection}
+              {rangeOrder}
+              onVisibleOrder={(order) => (todayOrder = order)}
+              selectionEscapeBlocked={spacePanelOpen}
+              entries={todayBefore}
+              section="today"
+              label={m.open_tabs()}
+              cascadeFrom={pinned.length + 1}
+              {splitting}
+              {onSelect}
+            />
+          {/if}
+          {@render newTabButton(false)}
+          {#if todayAfter.length > 0}
+            <TabList
+              {selection}
+              {rangeOrder}
+              onVisibleOrder={() => {}}
+              selectionEscapeBlocked={spacePanelOpen}
+              entries={todayAfter}
+              section="today"
+              label={m.open_tabs()}
+              cascadeFrom={pinned.length + todayBefore.length + 1}
+              {splitting}
+              {onSelect}
+            />
+          {/if}
+        {:else}
           <TabList
             {selection}
             {rangeOrder}
             onVisibleOrder={(order) => (todayOrder = order)}
             selectionEscapeBlocked={spacePanelOpen}
-            entries={todayBefore}
+            entries={today}
             section="today"
             label={m.open_tabs()}
             cascadeFrom={pinned.length + 1}
@@ -293,35 +325,7 @@
             {onSelect}
           />
         {/if}
-        {@render newTabButton(false)}
-        {#if todayAfter.length > 0}
-          <TabList
-            {selection}
-            {rangeOrder}
-            onVisibleOrder={() => {}}
-            selectionEscapeBlocked={spacePanelOpen}
-            entries={todayAfter}
-            section="today"
-            label={m.open_tabs()}
-            cascadeFrom={pinned.length + todayBefore.length + 1}
-            {splitting}
-            {onSelect}
-          />
-        {/if}
-      {:else}
-        <TabList
-          {selection}
-          {rangeOrder}
-          onVisibleOrder={(order) => (todayOrder = order)}
-          selectionEscapeBlocked={spacePanelOpen}
-          entries={today}
-          section="today"
-          label={m.open_tabs()}
-          cascadeFrom={pinned.length + 1}
-          {splitting}
-          {onSelect}
-        />
-      {/if}
+      </div>
 
       {#if spaced && newTabPos === "bottom"}
         {@render newTabButton(false)}

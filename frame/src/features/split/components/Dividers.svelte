@@ -34,12 +34,12 @@
 
   function detectEdgeSide(x: number, y: number, vertical: boolean): EdgeSide | null {
     if (vertical) {
-      const margin = Math.max(150, window.innerWidth * 0.16);
+      const margin = Math.max(96, window.innerWidth * 0.09);
       if (x <= margin) return "left";
       if (x >= window.innerWidth - margin) return "right";
       return null;
     }
-    const margin = Math.max(120, window.innerHeight * 0.18);
+    const margin = Math.max(84, window.innerHeight * 0.1);
     if (y <= margin) return "top";
     if (y >= window.innerHeight - margin) return "bottom";
     return null;
@@ -108,7 +108,20 @@
     if (event.pointerId !== activePointer || animationFrame !== 0) return;
 
     const { clientX: x, clientY: y } = event;
-    edgeSide = detectEdgeSide(x, y, activeVertical);
+    const nextEdge = detectEdgeSide(x, y, activeVertical);
+    edgeSide = nextEdge;
+    if (nextEdge) {
+      const w = 156;
+      const h = 40;
+      setDividerPopover({
+        x: Math.max(8, Math.min(window.innerWidth - w - 8, x - w / 2)),
+        y: Math.max(8, Math.min(window.innerHeight - h - 8, y - h / 2)),
+        w,
+        h,
+      });
+    } else if (popoverActive) {
+      setDividerPopover(null);
+    }
     animationFrame = requestAnimationFrame(() => {
       animationFrame = 0;
       layout.drag(x, y);

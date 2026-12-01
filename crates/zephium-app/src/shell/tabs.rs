@@ -966,10 +966,12 @@ impl Shell {
             .and_then(|index| siblings.get(index + 1))
             .copied();
         self.items.move_tab_to_root(child, placement, next);
-        // Keep the source selected while the native response is unresolved.
-        // A download never presents a document and therefore never selects
-        // this transient tab or flashes the privileged New Tab surface.
-        self.commit(Vec::new());
+        let fx = if foreground {
+            self.focus_tab(child)
+        } else {
+            Vec::new()
+        };
+        self.commit(fx);
         adoption.finish(true);
     }
 
