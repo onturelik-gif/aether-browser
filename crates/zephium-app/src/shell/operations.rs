@@ -1130,6 +1130,22 @@ impl Shell {
             let fx = keep_id.map_or_else(Vec::new, |target| self.focus_tab(target));
             return mutation_result(self.commit(fx));
         }
+        if let Some(raw_url) = id.strip_prefix("glance.open=") {
+            let url = raw_url.trim().to_string();
+            if !(url.starts_with("http://") || url.starts_with("https://")) {
+                return operation_result(OperationOutcome::Rejected, OperationReason::InvalidInput);
+            }
+            let Some((profile, space)) = self.windows.focused().map(|w| (w.profile, w.space)) else {
+                return operation_result(OperationOutcome::Rejected, OperationReason::NoFocusedWindow);
+            };
+            if self
+                .open_mini_page(profile, space, super::mini::MiniSeed::Navigate(url))
+                .is_some()
+            {
+                return operation_result(OperationOutcome::Applied, OperationReason::MutationApplied);
+            }
+            return operation_result(OperationOutcome::Rejected, OperationReason::InvalidScope);
+        }
         if let Some(arg) = id.strip_prefix("tab.detach=") {
             let tab_part = arg.split(',').next().unwrap_or("").trim();
             let Some(tab_id) = ItemId::parse(tab_part) else {

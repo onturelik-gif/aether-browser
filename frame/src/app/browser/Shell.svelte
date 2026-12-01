@@ -453,6 +453,62 @@
     });
   });
   let sidebarBody = $state<ReturnType<typeof SidebarBody>>();
+  let sidebarLinkDragActive = $state(false);
+  let sidebarGlanceOver = $state(false);
+
+  function sidebarHasLinkDrag(dt: DataTransfer | null): boolean {
+    if (!dt) return false;
+    const types = Array.from(dt.types ?? []);
+    if (types.includes("Files")) return false;
+    return types.includes("text/uri-list");
+  }
+
+  function sidebarExtractUrl(dt: DataTransfer | null): string | null {
+    if (!dt) return null;
+    const uriList = dt.getData("text/uri-list");
+    const candidate = uriList
+      ? uriList
+          .split(/\r?\n/)
+          .map((l) => l.trim())
+          .find((l) => l && !l.startsWith("#")) ?? ""
+      : dt.getData("text/plain").trim();
+    if (!candidate) return null;
+    try {
+      const parsed = new URL(candidate);
+      if (parsed.protocol === "http:" || parsed.protocol === "https:") return parsed.href;
+    } catch {
+      // ignore non-URL text
+    }
+    return null;
+  }
+
+  $effect(() => {
+    const onDragEnter = (e: DragEvent) => {
+      if (sidebarHasLinkDrag(e.dataTransfer)) sidebarLinkDragActive = true;
+    };
+    const onDragEnd = () => {
+      sidebarLinkDragActive = false;
+      sidebarGlanceOver = false;
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        sidebarLinkDragActive = false;
+        sidebarGlanceOver = false;
+      }
+    };
+    window.addEventListener("dragenter", onDragEnter, true);
+    window.addEventListener("dragend", onDragEnd, true);
+    window.addEventListener("drop", onDragEnd, false);
+    window.addEventListener("blur", onDragEnd);
+    window.addEventListener("keydown", onKey, true);
+    return () => {
+      window.removeEventListener("dragenter", onDragEnter, true);
+      window.removeEventListener("dragend", onDragEnd, true);
+      window.removeEventListener("drop", onDragEnd, false);
+      window.removeEventListener("blur", onDragEnd);
+      window.removeEventListener("keydown", onKey, true);
+    };
+  });
   function selectEssential(id: string) {
     sidebarBody?.clearSelection();
     selectTab(id);
@@ -635,6 +691,44 @@
             {#if tabDrag.moveFailed()}<p class="sidebar-move-error" role="alert">
                 {m.essential_move_failed()}
               </p>{/if}
+            {#if sidebarLinkDragActive}
+              <!-- svelte-ignore a11y_no_static_element_interactions -->
+              <div
+                class="sidebar-glance-drop"
+                data-over={sidebarGlanceOver || undefined}
+                ondragenter={(e) => {
+                  if (!sidebarHasLinkDrag(e.dataTransfer)) return;
+                  e.preventDefault();
+                  e.stopPropagation();
+                  sidebarGlanceOver = true;
+                }}
+                ondragover={(e) => {
+                  if (!sidebarHasLinkDrag(e.dataTransfer)) return;
+                  e.preventDefault();
+                  e.stopPropagation();
+                  if (e.dataTransfer) e.dataTransfer.dropEffect = "copy";
+                }}
+                ondragleave={() => {
+                  sidebarGlanceOver = false;
+                }}
+                ondrop={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  const url = sidebarExtractUrl(e.dataTransfer);
+                  sidebarLinkDragActive = false;
+                  sidebarGlanceOver = false;
+                  if (url) {
+                    void commands.runCommand(`glance.open=${url}`).catch(() => {});
+                  }
+                }}
+              >
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <rect x="3" y="4" width="18" height="16" rx="3" />
+                  <path d="M9 4v16" />
+                </svg>
+                <span>Glance’ta aç</span>
+              </div>
+            {/if}
           {/snippet}
         </Dock>{/if}{/snippet}{#snippet settingsNavigation()}<SettingsNavigation
       />{/snippet}{#snippet toolPanel(kind)}<LazyView
@@ -868,5 +962,31 @@
       opacity: 0;
       translate: 0 6px;
     }
+  }
+
+  .sidebar-glance-drop {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    width: min(100%, 176px);
+    height: 32px;
+    margin: 6px auto 0;
+    padding: 0 10px;
+    border-radius: 10px;
+    background: rgba(22, 24, 31, 0.92);
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    color: var(--color-text);
+    font-size: 12px;
+    font-weight: 560;
+    white-space: nowrap;
+    box-shadow: 0 6px 18px rgba(0, 0, 0, 0.32);
+    transition: background-color 120ms ease, border-color 120ms ease, box-shadow 120ms ease;
+  }
+
+  .sidebar-glance-drop[data-over] {
+    background: rgba(30, 41, 59, 0.96);
+    border-color: #38bdf8;
+    box-shadow: 0 8px 22px rgba(56, 189, 248, 0.22);
   }
 </style>

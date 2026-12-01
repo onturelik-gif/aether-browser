@@ -4225,6 +4225,9 @@ fn execute_command_or(
         }
         return accepted_ui_operation();
     }
+    if id.starts_with("glance.open=") {
+        return shell();
+    }
     if let Some(arg) = id.strip_prefix("tab.detach=") {
         let mut parts = arg.split(',');
         let _tab = parts.next();

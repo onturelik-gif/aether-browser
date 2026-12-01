@@ -2,8 +2,9 @@
   import * as m from "$shared/i18n/messages";
   import { rememberScroll } from "$shared/ui/scroll-memory";
   import { Add01Icon } from "@hugeicons/core-free-icons";
-  import { tabs } from "$domain/tabs";
+  import { tabs, tabDrag } from "$domain/tabs";
   import { preferences } from "$domain/preferences";
+  import { commands } from "$shared/ipc/bindings";
   import Icon from "$shared/ui/Icon";
   import type { SidebarEntry } from "../lib/sidebar-model";
   import TabList from "./TabList.svelte";
@@ -160,6 +161,96 @@
     return "bottom";
   }
 
+  let todayWrapEl = $state<HTMLDivElement>();
+  let linkDropIndicatorY = $state<number | null>(null);
+  let linkDropBeforeId = $state<string | null>(null);
+
+  function hasLinkDrag(dt: DataTransfer | null): boolean {
+    if (!dt) return false;
+    const types = Array.from(dt.types ?? []);
+    if (types.includes("Files")) return false;
+    return types.includes("text/uri-list") || types.includes("text/plain");
+  }
+
+  function extractDroppedUrl(dt: DataTransfer | null): string | null {
+    if (!dt) return null;
+    const uriList = dt.getData("text/uri-list");
+    const candidate = uriList
+      ? uriList
+          .split(/\r?\n/)
+          .map((l) => l.trim())
+          .find((l) => l && !l.startsWith("#")) ?? ""
+      : dt.getData("text/plain").trim();
+    if (!candidate) return null;
+    try {
+      const parsed = new URL(candidate);
+      if (parsed.protocol === "http:" || parsed.protocol === "https:") return parsed.href;
+    } catch {
+      // ignore non-URL text
+    }
+    return null;
+  }
+
+  function computeSidebarLinkDrop(clientY: number) {
+    if (!todayWrapEl) return { beforeId: null as string | null, y: null as number | null };
+    const wrapRect = todayWrapEl.getBoundingClientRect();
+    const rows = Array.from(todayWrapEl.querySelectorAll<HTMLElement>("[data-zephium-tab-id]"));
+    if (rows.length === 0) return { beforeId: null, y: 4 };
+    for (const row of rows) {
+      const r = row.getBoundingClientRect();
+      if (clientY < r.top + r.height / 2) {
+        return {
+          beforeId: row.dataset.zephiumTabId ?? null,
+          y: Math.max(0, r.top - wrapRect.top),
+        };
+      }
+    }
+    const lastRect = rows[rows.length - 1]!.getBoundingClientRect();
+    return { beforeId: null, y: Math.max(0, lastRect.bottom - wrapRect.top) };
+  }
+
+  function onTodayDragOver(e: DragEvent) {
+    if (!hasLinkDrag(e.dataTransfer)) return;
+    e.preventDefault();
+    if (e.dataTransfer) e.dataTransfer.dropEffect = "copy";
+    const res = computeSidebarLinkDrop(e.clientY);
+    linkDropBeforeId = res.beforeId;
+    linkDropIndicatorY = res.y;
+  }
+
+  function onTodayDragLeave(e: DragEvent) {
+    const next = e.relatedTarget as Node | null;
+    if (next && todayWrapEl?.contains(next)) return;
+    linkDropBeforeId = null;
+    linkDropIndicatorY = null;
+  }
+
+  async function onTodayDrop(e: DragEvent) {
+    const url = extractDroppedUrl(e.dataTransfer);
+    const beforeId = linkDropBeforeId;
+    linkDropBeforeId = null;
+    linkDropIndicatorY = null;
+    if (!url) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const prevIds = new Set(tabs.tabs().map((t) => t.id));
+    await commands.tabsOpen();
+    let createdId: string | null = null;
+    for (let i = 0; i < 20; i++) {
+      const created = tabs.tabs().find((t) => !prevIds.has(t.id));
+      if (created) {
+        createdId = created.id;
+        break;
+      }
+      await new Promise((r) => setTimeout(r, 25));
+    }
+    if (!createdId) return;
+    tabs.navigate(createdId, url);
+    if (beforeId) {
+      void tabDrag.move(createdId, false, beforeId);
+    }
+  }
+
   const todaySplitIndex = $derived(
     typeof newTabPos === "number" ? Math.min(Math.max(0, newTabPos), today.length) : 0,
   );
@@ -303,7 +394,17 @@
         <div class="tab-divider" aria-hidden="true"></div>
       {/if}
 
-      <div class="today-list-wrap">
+      <!-- svelte-ignore a11y_no_static_element_interactions -->
+      <div
+        bind:this={todayWrapEl}
+        class="today-list-wrap"
+        ondragover={onTodayDragOver}
+        ondragleave={onTodayDragLeave}
+        ondrop={onTodayDrop}
+      >
+        {#if linkDropIndicatorY !== null}
+          <div class="sidebar-link-drop-line" style:top="{linkDropIndicatorY}px" aria-hidden="true"></div>
+        {/if}
         {#if spaced && typeof newTabPos === "number"}
           {#if todayBefore.length > 0}
             <TabList
@@ -442,5 +543,20 @@
     margin: 2px calc(var(--sidebar-inset) + 6px);
     border-radius: 2px;
     background: #38bdf8;
+  }
+
+  .today-list-wrap {
+    position: relative;
+  }
+
+  .sidebar-link-drop-line {
+    position: absolute;
+    left: 6px;
+    right: 6px;
+    height: 2px;
+    border-radius: 2px;
+    background: #38bdf8;
+    pointer-events: none;
+    z-index: 20;
   }
 </style>
