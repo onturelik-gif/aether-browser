@@ -1507,7 +1507,7 @@ impl EngineHost {
                 if features.user_initiated
                     && features
                         .size
-                        .is_some_and(|s| (s.width - 918.0).abs() < 2.0 && (s.height - 618.0).abs() < 2.0)
+                        .is_some_and(|s| (s.width - 945.0).abs() < 2.0 && (s.height - 645.0).abs() < 2.0)
                 {
                     features.foreground = false;
                     features.size = None;
@@ -1624,7 +1624,7 @@ document.addEventListener("auxclick",function(e){{
   if(!u)return;
   e.preventDefault();
   e.stopPropagation();
-  try{{origOpen.call(window,u,"_blank","popup,width=918,height=618");}}catch(_){{}}
+  try{{origOpen.call(window,u,"_blank","popup,width=945,height=645");}}catch(_){{}}
 }},true);
 function isTrapActive(){{
   return trapUntil>0&&performance.now()<=trapUntil;
