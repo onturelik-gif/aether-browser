@@ -305,7 +305,7 @@
     tabDropAtEnd = false;
   }
 
-  async function onStripDrop(e: DragEvent) {
+  function onStripDrop(e: DragEvent) {
     if (groupDragKey !== null) return;
     const url = extractDroppedUrl(e.dataTransfer);
     const target = computeTabDrop(e.clientX, new Set());
@@ -313,22 +313,8 @@
     tabDropAtEnd = false;
     if (!url) return;
     e.preventDefault();
-    const prevIds = new Set(tabs.tabs().map((t) => t.id));
-    await commands.tabsOpen();
-    let createdId: string | null = null;
-    for (let i = 0; i < 20; i++) {
-      const created = tabs.tabs().find((t) => !prevIds.has(t.id));
-      if (created) {
-        createdId = created.id;
-        break;
-      }
-      await new Promise((r) => setTimeout(r, 25));
-    }
-    if (!createdId) return;
-    tabs.navigate(createdId, url);
-    if (target.before) {
-      void tabDrag.move(createdId, false, target.before);
-    }
+    e.stopPropagation();
+    void commands.runCommand(`tab.openBg=${target.before ?? ""}|${url}`).catch(() => {});
   }
 
   const STORAGE_PREFIX = "aether.group.name:";

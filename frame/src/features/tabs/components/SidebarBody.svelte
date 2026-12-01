@@ -226,7 +226,7 @@
     linkDropIndicatorY = null;
   }
 
-  async function onTodayDrop(e: DragEvent) {
+  function onTodayDrop(e: DragEvent) {
     const url = extractDroppedUrl(e.dataTransfer);
     const beforeId = linkDropBeforeId;
     linkDropBeforeId = null;
@@ -234,22 +234,7 @@
     if (!url) return;
     e.preventDefault();
     e.stopPropagation();
-    const prevIds = new Set(tabs.tabs().map((t) => t.id));
-    await commands.tabsOpen();
-    let createdId: string | null = null;
-    for (let i = 0; i < 20; i++) {
-      const created = tabs.tabs().find((t) => !prevIds.has(t.id));
-      if (created) {
-        createdId = created.id;
-        break;
-      }
-      await new Promise((r) => setTimeout(r, 25));
-    }
-    if (!createdId) return;
-    tabs.navigate(createdId, url);
-    if (beforeId) {
-      void tabDrag.move(createdId, false, beforeId);
-    }
+    void commands.runCommand(`tab.openBg=${beforeId ?? ""}|${url}`).catch(() => {});
   }
 
   const todaySplitIndex = $derived(

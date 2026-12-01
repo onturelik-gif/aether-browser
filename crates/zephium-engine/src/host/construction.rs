@@ -1681,15 +1681,72 @@ document.addEventListener("auxclick",function(e){{
     draggedUrl=null;
     if(dz)dz.style.display="none";
   }}
-  document.addEventListener("dragstart",function(e){{
+  function resolveDraggedUrl(e){{
     if(e.dataTransfer&&e.dataTransfer.types){{
       var types=Array.from(e.dataTransfer.types);
-      if(types.indexOf("Files")!==-1)return;
+      if(types.indexOf("Files")!==-1)return null;
     }}
-    var a=findLink(e.target,e.composedPath?e.composedPath():null);
-    if(!a)return;
-    var u=toHttpUrl(a.getAttribute("href")||a.href);
+    var path=e.composedPath?e.composedPath():null;
+    var a=findLink(e.target,path);
+    if(a){{
+      var u=toHttpUrl(a.getAttribute("href")||a.href);
+      if(u)return u;
+    }}
+    var card=null;
+    if(e.target&&e.target.closest){{
+      card=e.target.closest("ytd-rich-item-renderer,ytd-video-renderer,ytd-compact-video-renderer,ytd-grid-video-renderer,yt-lockup-view-model,ytd-reel-item-renderer,ytd-playlist-video-renderer,article");
+    }}
+    if(!card&&path){{
+      for(var i=0;i<path.length;i++){{
+        var n=path[i];
+        if(n&&n.matches&&n.matches("ytd-rich-item-renderer,ytd-video-renderer,ytd-compact-video-renderer,ytd-grid-video-renderer,yt-lockup-view-model,ytd-reel-item-renderer,ytd-playlist-video-renderer")){{
+          card=n;break;
+        }}
+      }}
+    }}
+    if(card&&card.querySelector){{
+      var ca=card.querySelector("a[id='video-title-link'][href],a[id='video-title'][href],a[id='thumbnail'][href],a[href*='/watch'],a[href*='/shorts/'],a[href]");
+      if(ca){{
+        var cu=toHttpUrl(ca.getAttribute("href")||ca.href);
+        if(cu)return cu;
+      }}
+    }}
+    if(e.dataTransfer){{
+      try{{
+        var uriList=e.dataTransfer.getData("text/uri-list");
+        if(uriList){{
+          var lines=uriList.split(/\r?\n/);
+          for(var j=0;j<lines.length;j++){{
+            var ln=lines[j].trim();
+            if(ln&&ln.charCodeAt(0)!==35){{
+              var du=toHttpUrl(ln);
+              if(du)return du;
+            }}
+          }}
+        }}
+        var plain=e.dataTransfer.getData("text/plain");
+        if(plain){{
+          var pu=toHttpUrl(plain.trim());
+          if(pu)return pu;
+        }}
+      }}catch(_){{}}
+    }}
+    var media=(e.target&&e.target.closest)?e.target.closest("img,video"):null;
+    if(media){{
+      var mu=toHttpUrl(media.currentSrc||media.getAttribute("src")||"");
+      if(mu)return mu;
+    }}
+    return null;
+  }}
+  document.addEventListener("dragstart",function(e){{
+    var u=resolveDraggedUrl(e);
     if(!u)return;
+    if(e.dataTransfer){{
+      try{{
+        e.dataTransfer.setData("text/uri-list",u);
+        e.dataTransfer.setData("text/plain",u);
+      }}catch(_){{}}
+    }}
     showDropZone(u);
   }},true);
   document.addEventListener("dragend",hideDropZone,true);

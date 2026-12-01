@@ -4225,7 +4225,7 @@ fn execute_command_or(
         }
         return accepted_ui_operation();
     }
-    if id.starts_with("glance.open=") {
+    if id.starts_with("glance.open=") || id.starts_with("tab.openBg=") {
         return shell();
     }
     if let Some(arg) = id.strip_prefix("tab.detach=") {

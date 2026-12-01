@@ -1130,6 +1130,33 @@ impl Shell {
             let fx = keep_id.map_or_else(Vec::new, |target| self.focus_tab(target));
             return mutation_result(self.commit(fx));
         }
+        if let Some(arg) = id.strip_prefix("tab.openBg=") {
+            let Some((before_part, raw_url)) = arg.split_once('|') else {
+                return operation_result(OperationOutcome::Rejected, OperationReason::InvalidInput);
+            };
+            let url = raw_url.trim();
+            if !(url.starts_with("http://") || url.starts_with("https://")) {
+                return operation_result(OperationOutcome::Rejected, OperationReason::InvalidInput);
+            }
+            let Some((_, space)) = self.windows.focused().map(|w| (w.profile, w.space)) else {
+                return operation_result(OperationOutcome::Rejected, OperationReason::NoFocusedWindow);
+            };
+            let today = Placement::Space {
+                space,
+                section: SpaceSection::Today,
+            };
+            let new_id = ItemId::generate();
+            if !self.items.insert_tab(new_id, today) {
+                return operation_result(OperationOutcome::Rejected, OperationReason::InvalidScope);
+            }
+            if !before_part.is_empty() {
+                if let Some(before_id) = ItemId::parse(before_part) {
+                    self.items.move_tab_to_root(new_id, today, Some(before_id));
+                }
+            }
+            let fx = self.items.navigate(new_id, url);
+            return mutation_result(self.commit(fx));
+        }
         if let Some(raw_url) = id.strip_prefix("glance.open=") {
             let url = raw_url.trim().to_string();
             if !(url.starts_with("http://") || url.starts_with("https://")) {
