@@ -53,6 +53,9 @@ pub const KEYS: &[&str] = &[
     "performance.memory",
     "performance.exceptions",
     "updates.auto-check",
+    "vault.profile-id",
+    "vault.pin-hash",
+    "vault.return-profile-id",
     "notice.seen-version",
     "notice.security-dismissed",
     "ui.theme",
@@ -282,6 +285,12 @@ pub fn value_allowed(key: &str, value: &str) -> bool {
         "network.proxy-address" => value.is_empty() || crate::proxy::parse_address(value).is_some(),
         "tabs.home" => value.is_empty() || home_page(value).is_some(),
         "tabs.new-page" => value.is_empty() || new_tab_page(value).is_some(),
+        "vault.profile-id" | "vault.return-profile-id" => {
+            value.is_empty() || (value.len() <= 64 && value.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_'))
+        }
+        "vault.pin-hash" => {
+            value.is_empty() || (value.len() == 64 && value.bytes().all(|b| b.is_ascii_hexdigit()))
+        }
         // Native writes `pending` on a fresh install; chrome only ever
         // finishes it, or asks for it again to replay.
         "onboarding" => matches!(value, "pending" | "done"),

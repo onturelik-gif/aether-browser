@@ -3,6 +3,7 @@
   import * as m from "$shared/i18n/messages";
   import { Add01Icon, ArrowDown01Icon } from "@hugeicons/core-free-icons";
   import { tabs } from "$domain/tabs";
+  import { vault } from "$domain/profiles";
   import { uiCommands as ui } from "$domain/ui-commands";
   import Icon from "$shared/ui/Icon";
   import { untrack, type Snippet } from "svelte";
@@ -95,7 +96,7 @@
     onclick={() => (flow.open ? flow.dismiss() : flow.show())}
   >
     {#if flow.active}<SpaceGlyph icon={flow.active.icon} color={flow.active.color} />{/if}
-    <span class="space-name">{flow.active?.name ?? ""}</span>
+    <span class="space-name">{vault.inVault() ? "Özel Alan" : (flow.active?.name ?? "")}</span>
     <span class="space-chevron"><Icon icon={ArrowDown01Icon} size={12} strokeWidth={2} /></span>
   </button>
   <div class="space-end">

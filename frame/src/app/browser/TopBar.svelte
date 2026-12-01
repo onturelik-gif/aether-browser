@@ -22,7 +22,9 @@
   import { tabs } from "$domain/tabs";
   import { favicons } from "$domain/favicons";
   import { preferences } from "$domain/preferences";
-  import { profiles } from "$domain/profiles";
+  import { profiles, vault } from "$domain/profiles";
+  import SpaceGlyph from "$features/tabs/components/SpaceGlyph.svelte";
+  const loadSpaceSwitcher = () => import("$features/tabs/components/SpaceSwitcher.svelte");
   import { surface } from "$domain/surface";
   import { updates } from "$domain/updates";
   import { commands } from "$shared/ipc/bindings";
@@ -386,6 +388,48 @@
   let dlUnseenCompleted = $state(false);
   let utilityOpen = $state(false);
   let profileOpen = $state(false);
+  let spaceOpen = $state(false);
+  let spaceChipEl = $state<HTMLButtonElement>();
+  let spacePopoverPos = $state<{ x: number; y: number }>({ x: 8, y: 40 });
+  let activeSpace = $derived(tabs.activeSpace());
+  let allSpaces = $derived(tabs.spaces());
+  let inVault = $derived(vault.inVault());
+
+  function toggleTopSpaceMenu() {
+    if (spaceOpen) {
+      spaceOpen = false;
+      void commands.runCommand("topbar.popover=off").catch(() => {});
+      return;
+    }
+    const rect = spaceChipEl?.getBoundingClientRect();
+    const x = Math.round(rect?.left ?? 8);
+    const y = Math.round((rect?.bottom ?? 36) + 4);
+    spacePopoverPos = { x, y };
+    spaceOpen = true;
+    void commands.runCommand(`topbar.popover=${x},${y},256,340`).catch(() => {});
+  }
+
+  $effect(() => {
+    if (!spaceOpen) return;
+    const onDown = (e: PointerEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (target?.closest(".topbar-space-popover") || target?.closest(".topbar-space-chip")) return;
+      spaceOpen = false;
+      void commands.runCommand("topbar.popover=off").catch(() => {});
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        spaceOpen = false;
+        void commands.runCommand("topbar.popover=off").catch(() => {});
+      }
+    };
+    window.addEventListener("pointerdown", onDown, true);
+    window.addEventListener("keydown", onKey, true);
+    return () => {
+      window.removeEventListener("pointerdown", onDown, true);
+      window.removeEventListener("keydown", onKey, true);
+    };
+  });
 
   let chromeRaised = false;
   let peekGeneration = 0;
@@ -447,7 +491,7 @@
   }
 
   function needed(): boolean {
-    if (extOpen || dlOpen || utilityOpen || profileOpen || drag.ghost !== null || bmDrag?.active)
+    if (extOpen || dlOpen || utilityOpen || profileOpen || spaceOpen || drag.ghost !== null || bmDrag?.active)
       return true;
     const active = document.activeElement;
     return (
@@ -507,7 +551,7 @@
   });
 
   $effect(() => {
-    const anyPopover = extOpen || dlOpen || utilityOpen || profileOpen;
+    const anyPopover = extOpen || dlOpen || utilityOpen || profileOpen || spaceOpen;
     if (!anyPopover) {
       void commands.runCommand("topbar.popover=off").catch(() => {});
       if (away && peeking && !pointerIn && !atEdge && !overCard) untrack(() => release());
@@ -713,10 +757,23 @@
     {...stripMiddleClick}
     oncontextmenu={(e) => {
       const target = e.target as HTMLElement | null;
-      if (target?.closest(".topbar-tab") || target?.closest(".topbar-group-chip")) return;
+      if (target?.closest(".topbar-tab") || target?.closest(".topbar-group-chip") || target?.closest(".topbar-space-chip")) return;
       openStripMenu(e);
     }}
   >
+    {#if !isPrivate && activeSpace}
+      <button
+        bind:this={spaceChipEl}
+        type="button"
+        class="topbar-space-chip"
+        class:in-vault={inVault}
+        title={inVault ? "Özel Alan (İzole)" : `Alan: ${activeSpace.name}`}
+        onclick={toggleTopSpaceMenu}
+      >
+        <SpaceGlyph icon={activeSpace.icon} color={activeSpace.color} />
+        <span class="topbar-space-name">{inVault ? "Özel Alan" : activeSpace.name}</span>
+      </button>
+    {/if}
     <div
       bind:this={tabStripEl}
       class="topbar-tab-strip"
@@ -1186,6 +1243,39 @@
   />
 {/if}
 
+{#if spaceOpen && !isPrivate}
+  <div
+    class="topbar-space-popover"
+    role="dialog"
+    aria-label="Alanlar ve Özel Alan"
+    style:left="{spacePopoverPos.x}px"
+    style:top="{spacePopoverPos.y}px"
+  >
+    {#await loadSpaceSwitcher() then { default: SpaceSwitcher }}
+      <SpaceSwitcher
+        spaces={allSpaces}
+        active={activeSpace?.id ?? null}
+        open={spaceOpen}
+        onchoose={(id) => {
+          void tabs.activateSpace(id);
+          spaceOpen = false;
+          void commands.runCommand("topbar.popover=off").catch(() => {});
+        }}
+        onedit={() => {}}
+        onnew={() => {
+          void commands.runCommand("space.new");
+          spaceOpen = false;
+          void commands.runCommand("topbar.popover=off").catch(() => {});
+        }}
+        ondone={() => {
+          spaceOpen = false;
+          void commands.runCommand("topbar.popover=off").catch(() => {});
+        }}
+      />
+    {/await}
+  </div>
+{/if}
+
 {#if stripMenu}
   <div
     class="topbar-ctx-menu"
@@ -1595,6 +1685,52 @@
   .topbar-bookmark-audio:hover {
     background: rgba(239, 68, 68, 0.25);
     color: #f87171;
+  }
+
+  .topbar-space-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    flex: none;
+    height: 28px;
+    max-width: 132px;
+    padding: 0 9px;
+    margin-inline-start: 4px;
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    border-radius: 8px;
+    background: rgba(255, 255, 255, 0.05);
+    color: var(--color-text);
+    font-size: 12px;
+    font-weight: 560;
+    cursor: pointer;
+    transition: background-color 120ms ease, border-color 120ms ease;
+  }
+
+  .topbar-space-chip:hover {
+    background: rgba(255, 255, 255, 0.1);
+  }
+
+  .topbar-space-chip.in-vault {
+    background: rgba(99, 102, 241, 0.22);
+    border-color: rgba(129, 140, 248, 0.45);
+    color: #e0e7ff;
+  }
+
+  .topbar-space-name {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .topbar-space-popover {
+    position: fixed;
+    z-index: 1250;
+    width: 248px;
+    padding: 8px;
+    border-radius: 12px;
+    background: color-mix(in srgb, var(--color-surface, #1b1d23) 96%, transparent);
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    box-shadow: 0 12px 32px rgba(0, 0, 0, 0.48);
   }
 
   .topbar-ctx-menu {

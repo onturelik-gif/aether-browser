@@ -8,6 +8,7 @@
   import Icon from "$shared/ui/Icon";
   import FavIcon from "$shared/ui/FavIcon";
   import SpaceGlyph from "./SpaceGlyph.svelte";
+  import VaultSpaceSection from "./VaultSpaceSection.svelte";
   import { spaceKeys } from "../lib/space-keys";
 
   let {
@@ -19,6 +20,7 @@
     failed = false,
     onedit,
     onnew,
+    ondone,
   }: {
     spaces: SpaceView[];
     active: string | null;
@@ -30,6 +32,7 @@
     onchoose: (id: string) => void;
     onedit: (space: SpaceView, rename?: boolean) => void;
     onnew: () => void;
+    ondone?: () => void;
   } = $props();
 
   let list = $state<HTMLElement>();
@@ -204,6 +207,7 @@
     <span class="switch-name">{m.space_new()}</span>
   </button>
   {#if failed}<p class="switch-error" role="alert">{m.space_new_failed()}</p>{/if}
+  <VaultSpaceSection {ondone} />
 </div>
 
 <style>
