@@ -1077,13 +1077,20 @@ impl Shell {
     }
 
     pub(super) fn open_glance(&mut self, source: ItemId, url: &str) {
-        if let Some((old_win, _)) = self.glance.take() {
-            let _ = self.close_mini(old_win);
-        }
         let Some((profile, space)) = self.windows.focused().map(|win| (win.profile, win.space))
         else {
             return;
         };
+        if let Some(window) = self.reuse_warm_glance(profile, space, url) {
+            self.glance = Some((window, source));
+            return;
+        }
+        if let Some((old_win, _)) = self.glance.take() {
+            let _ = self.close_mini(old_win);
+        }
+        if let Some(warm_win) = self.warm_glance.take() {
+            let _ = self.close_mini(warm_win);
+        }
         if let Some(window) = self.open_glance_mini(profile, space, url.to_string()) {
             self.glance = Some((window, source));
         } else {
@@ -1094,7 +1101,7 @@ impl Shell {
 
     pub(super) fn close_glance(&mut self) {
         if let Some((window, _)) = self.glance.take() {
-            let _ = self.close_mini(window);
+            let _ = self.park_glance(window);
         }
     }
 

@@ -684,7 +684,13 @@ impl Shell {
             return operation_result(OperationOutcome::Rejected, OperationReason::InvalidScope);
         };
         match action {
-            crate::MiniAction::Close => self.close_mini(window),
+            crate::MiniAction::Close => {
+                if self.glance.is_some_and(|(w, _)| w == window) {
+                    self.park_glance(window)
+                } else {
+                    self.close_mini(window)
+                }
+            }
             crate::MiniAction::FocusLost => {
                 let Some((glance_window, parent_id)) = self.glance else {
                     return operation_result(
@@ -705,7 +711,7 @@ impl Shell {
                     .is_some_and(|mini| mini.hidden.get());
                 let active_tab = self.windows.focused().and_then(|main| main.active);
                 if !is_hidden && active_tab == Some(parent_id) {
-                    self.close_mini(window)
+                    self.park_glance(window)
                 } else {
                     operation_result(OperationOutcome::NoOp, OperationReason::StateUnchanged)
                 }
@@ -784,11 +790,91 @@ impl Shell {
         }
     }
 
+    /// Parks an active Glance window hidden in warm standby instead of tearing
+    /// down its OS window and WebView2 controllers, making subsequent Alt+Click
+    /// Glance opens nearly instantaneous.
+    pub(super) fn park_glance(&mut self, window: WindowId) -> OperationDisposition {
+        if self.glance.is_some_and(|(w, _)| w == window) {
+            self.glance = None;
+        }
+        let Some((page, attached, was_fullscreen)) = self
+            .mini
+            .windows
+            .get(&window)
+            .map(|mini| (mini.page, mini.attached, mini.fullscreen.replace(false)))
+        else {
+            return self.close_mini(window);
+        };
+        if !attached {
+            return self.close_mini(window);
+        }
+        if let Some(prev_warm) = self.warm_glance.take().filter(|w| *w != window) {
+            let _ = self.close_mini(prev_warm);
+        }
+        if was_fullscreen {
+            let _ = self.engine.exit_fullscreen(page);
+            if self.fills_host_window() {
+                notify_mini_fullscreen(window, false);
+            }
+        }
+        let _ = self.engine.set_muted(page, true);
+        self.silence_tab_audio(page);
+        self.forget_content_fullscreen(page);
+        self.cancel_discard_probe(page);
+        self.cancel_page_permission_for_item(page);
+        let fx = self.items.navigate(page, "about:blank");
+        self.commit(fx);
+        if let Some(mini) = self.mini.windows.get(&window) {
+            mini.hidden.set(true);
+        }
+        notify_mini_visibility(window, false);
+        self.warm_glance = Some(window);
+        operation_result(OperationOutcome::Applied, OperationReason::MutationApplied)
+    }
+
+    /// Reuses an existing active or parked Glance window for `profile` so we
+    /// avoid cold-starting a new OS window and WebView2 controller.
+    pub(super) fn reuse_warm_glance(
+        &mut self,
+        profile: ProfileId,
+        space: SpaceId,
+        url: &str,
+    ) -> Option<WindowId> {
+        if self.incognito_profile(profile) || self.profile_deletion_quarantines(profile) {
+            return None;
+        }
+        let candidate = self.glance.map(|(w, _)| w).or(self.warm_glance)?;
+        let matches_profile = self
+            .windows
+            .get(candidate)
+            .is_some_and(|win| win.profile == profile);
+        let page = self
+            .mini
+            .windows
+            .get(&candidate)
+            .filter(|mini| mini.attached && matches_profile)
+            .map(|mini| mini.page)?;
+        if let Some(mini) = self.mini.windows.get_mut(&candidate) {
+            mini.space = space;
+            mini.hidden.set(false);
+        }
+        if self.warm_glance == Some(candidate) {
+            self.warm_glance = None;
+        }
+        let _ = self.engine.set_muted(page, false);
+        self.navigate_mini(candidate, url);
+        notify_mini_visibility(candidate, true);
+        Some(candidate)
+    }
+
     /// Ends a mini window and the page in it.
     pub(super) fn close_mini(&mut self, window: WindowId) -> OperationDisposition {
         let was_glance = self.glance.is_some_and(|(w, _)| w == window);
         if was_glance {
             self.glance = None;
+        }
+        if self.warm_glance == Some(window) {
+            self.warm_glance = None;
         }
         let Some(mini) = self.mini.windows.remove(&window) else {
             return operation_result(OperationOutcome::Rejected, OperationReason::InvalidScope);

@@ -110,6 +110,11 @@
     {#if tab?.loading}
       <span class="glance-loading" role="progressbar" aria-label={m.surface_loading()}></span>
     {/if}
+    {#if !tab || tab.loading}
+      <div class="glance-spinner-wrap">
+        <span class="glance-spinner"></span>
+      </div>
+    {/if}
   </div>
 
   <!-- Slim 24px top drag bar so both Glance and detached windows can be moved freely -->
@@ -232,6 +237,29 @@
     width: 12px;
     height: 12px;
     cursor: nesw-resize;
+  }
+
+  .glance-spinner-wrap {
+    position: absolute;
+    inset: 24px 0 0 0;
+    display: grid;
+    place-items: center;
+    pointer-events: none;
+  }
+
+  .glance-spinner {
+    width: 24px;
+    height: 24px;
+    border-radius: 50%;
+    border: 2.5px solid rgba(255, 255, 255, 0.14);
+    border-top-color: rgba(56, 189, 248, 0.85);
+    animation: glance-spin 0.7s linear infinite;
+  }
+
+  @keyframes glance-spin {
+    to {
+      transform: rotate(360deg);
+    }
   }
 
   /* 3 floating circular buttons OUTSIDE the bubble in the 52px transparent left gutter */

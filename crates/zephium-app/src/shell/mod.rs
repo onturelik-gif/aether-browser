@@ -260,6 +260,7 @@ pub struct Shell {
     mini: mini::MiniState,
     /// Active Glance floating popup: (mini_window_id, parent_tab_id).
     glance: Option<(WindowId, ItemId)>,
+    warm_glance: Option<WindowId>,
     pending_size: Size,
     favicons: FaviconState,
     history: history::HistoryState,
@@ -538,6 +539,7 @@ impl Shell {
             windows: Windows::default(),
             mini: mini::MiniState::default(),
             glance: None,
+            warm_glance: None,
             pending_size: Size::default(),
             favicons: FaviconState::default(),
             history: history::HistoryState::default(),
