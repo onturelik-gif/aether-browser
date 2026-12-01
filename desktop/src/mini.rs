@@ -596,6 +596,29 @@ fn build(app: &tauri::AppHandle, opened: MiniOpenedView) -> bool {
     if !factory.engine.attach_window(opened.window, handle) {
         return fail(&window);
     }
+    #[cfg(target_os = "windows")]
+    {
+        let pinned = views()
+            .as_ref()
+            .and_then(|map| map.get(&opened.window))
+            .is_some_and(|(_, pinned)| *pinned);
+        if pinned {
+            let _ = window.set_always_on_top(true);
+            let _ = window.set_visible_on_all_workspaces(true);
+        }
+        let _ = window.show();
+        let _ = window.set_focus();
+        shown_at()
+            .get_or_insert_with(Default::default)
+            .insert(opened.window, Instant::now());
+        if let (Some(shell), Some(attached_size)) = (app.try_state::<Handle>(), content_size(&window))
+        {
+            let _ = shell.dispatch(Command::MiniAttached {
+                window: opened.window,
+                size: attached_size,
+            });
+        }
+    }
     let events = window.clone();
     let id = opened.window;
     window.on_window_event(move |event| {
