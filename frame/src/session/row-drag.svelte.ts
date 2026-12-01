@@ -1,3 +1,4 @@
+import { commands } from "$shared/ipc/bindings";
 import { tabs } from "$domain/tabs";
 import * as tabDrag from "./tab-drag.svelte";
 import { haptic } from "$shared/lib/haptic";
@@ -226,6 +227,19 @@ export class RowDrag {
     this.#reset();
     if (!dragged) return;
     this.#swallow = true;
+
+    const outsideWindow =
+      event.clientX < -16 ||
+      event.clientX > window.innerWidth + 16 ||
+      event.clientY < -16 ||
+      event.clientY > window.innerHeight + 16;
+    if (outsideWindow) {
+      reorder?.release();
+      const sx = Math.round(event.screenX || window.screenX + event.clientX);
+      const sy = Math.round(event.screenY || window.screenY + event.clientY);
+      void commands.runCommand(`tab.detach=${id},${sx},${sy}`).catch(() => {});
+      return;
+    }
 
     const placed = reorder?.target();
     if (reorder && placed?.changed) {

@@ -61,12 +61,57 @@
   let draggingNewTab = $state(false);
   let dropTargetPos = $state<NewTabPos | null>(null);
   let scrollerEl = $state<HTMLElement>();
+  let newTabDragPointer: number | null = null;
+  let newTabDragStartY = 0;
+  let swallowNewTabClick = false;
 
   function saveNewTabPos(pos: NewTabPos) {
     newTabPos = pos;
     try {
       localStorage.setItem(NEWTAB_POS_KEY, String(pos));
     } catch {}
+  }
+
+  function handleNewTabPointerDown(e: PointerEvent) {
+    if (e.button !== 0 || !spaced) return;
+    newTabDragPointer = e.pointerId;
+    newTabDragStartY = e.clientY;
+    swallowNewTabClick = false;
+    (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+  }
+
+  function handleNewTabPointerMove(e: PointerEvent) {
+    if (e.pointerId !== newTabDragPointer) return;
+    if (!draggingNewTab && Math.abs(e.clientY - newTabDragStartY) > 6) {
+      draggingNewTab = true;
+      swallowNewTabClick = true;
+    }
+    if (draggingNewTab) {
+      dropTargetPos = computeNewTabDrop(e.clientY);
+    }
+  }
+
+  function handleNewTabPointerUp(e: PointerEvent) {
+    if (e.pointerId !== newTabDragPointer) return;
+    const el = e.currentTarget as HTMLElement;
+    if (el.hasPointerCapture(e.pointerId)) el.releasePointerCapture(e.pointerId);
+    newTabDragPointer = null;
+    if (draggingNewTab) {
+      const finalPos = computeNewTabDrop(e.clientY);
+      saveNewTabPos(finalPos);
+      draggingNewTab = false;
+      dropTargetPos = null;
+      setTimeout(() => {
+        swallowNewTabClick = false;
+      }, 0);
+    }
+  }
+
+  function handleNewTabPointerCancel(e: PointerEvent) {
+    if (e.pointerId !== newTabDragPointer) return;
+    newTabDragPointer = null;
+    draggingNewTab = false;
+    dropTargetPos = null;
   }
 
   function computeNewTabDrop(clientY: number): NewTabPos {
@@ -150,28 +195,19 @@
     class:is-dragging={draggingNewTab}
     data-cascade
     style:--cascade={0}
-    draggable="true"
-    ondragstart={(e) => {
-      draggingNewTab = true;
-      dropTargetPos = newTabPos;
-      if (e.dataTransfer) {
-        e.dataTransfer.effectAllowed = "move";
-        e.dataTransfer.setData("text/x-aether-newtab", "1");
-      }
-    }}
-    ondragend={() => {
-      if (draggingNewTab && dropTargetPos !== null) {
-        saveNewTabPos(dropTargetPos);
-      }
-      draggingNewTab = false;
-      dropTargetPos = null;
-    }}
+    onpointerdown={handleNewTabPointerDown}
+    onpointermove={handleNewTabPointerMove}
+    onpointerup={handleNewTabPointerUp}
+    onpointercancel={handleNewTabPointerCancel}
   >
     <button
       type="button"
       class="new-tab"
       title="Yeni Sekme · Sürükleyerek konumunu değiştir"
-      onclick={tabs.open}
+      onclick={() => {
+        if (swallowNewTabClick) return;
+        tabs.open();
+      }}
     >
       <Icon icon={Add01Icon} size={16} />
       <span>{m.new_tab()}</span>

@@ -4225,10 +4225,22 @@ fn execute_command_or(
         }
         return accepted_ui_operation();
     }
+    if let Some(arg) = id.strip_prefix("tab.detach=") {
+        let mut parts = arg.split(',');
+        let _tab = parts.next();
+        if let (Some(sx), Some(sy)) = (
+            parts.next().and_then(|s| s.trim().parse::<i32>().ok()),
+            parts.next().and_then(|s| s.trim().parse::<i32>().ok()),
+        ) {
+            mini::set_pending_detach_pos(sx, sy);
+        }
+        return shell();
+    }
     if id.starts_with("bgToast.y=")
         || id.starts_with("dragGhost.")
         || id.starts_with("bookmark.")
         || id.starts_with("topbar.")
+        || id.starts_with("split.closeSide=")
     {
         return shell();
     }
@@ -4342,17 +4354,6 @@ fn execute_command_or(
             webext::reload_all_from_folders(app_handle).await;
         });
         return accepted_ui_operation();
-    }
-    if let Some(arg) = id.strip_prefix("tab.detach=") {
-        let mut parts = arg.split(',');
-        let _tab = parts.next();
-        if let (Some(sx), Some(sy)) = (
-            parts.next().and_then(|s| s.trim().parse::<i32>().ok()),
-            parts.next().and_then(|s| s.trim().parse::<i32>().ok()),
-        ) {
-            mini::set_pending_detach_pos(sx, sy);
-        }
-        return shell();
     }
     if id == "address.pasteAndGo" {
         let Some(text) = read_system_clipboard_text() else {
