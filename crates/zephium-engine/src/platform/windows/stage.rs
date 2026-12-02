@@ -15,7 +15,7 @@ use std::sync::OnceLock;
 use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Controller;
 use windows::core::{BOOL, PCWSTR};
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
-use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_USE_IMMERSIVE_DARK_MODE};
+use windows::Win32::Graphics::Dwm::{DwmFlush, DwmGetWindowAttribute, DWMWA_USE_IMMERSIVE_DARK_MODE};
 use windows::Win32::Graphics::Gdi::{
     ClientToScreen, CombineRgn, CreateCompatibleDC, CreateDIBSection, CreateRoundRectRgn,
     CreateSolidBrush, DeleteDC, DeleteObject, FillRect, GetDC, ReleaseDC, SelectObject,
@@ -28,11 +28,12 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{GetFocus, SetFocus};
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, GetAncestor, GetClientRect,
     GetForegroundWindow, GetWindowLongPtrW, IsChild, IsIconic, IsWindowVisible, KillTimer,
-    LoadCursorW, RegisterClassW, SetTimer, SetWindowLongPtrW, SetWindowPos, ShowWindow,
-    UpdateLayeredWindow, GA_ROOT, GWLP_USERDATA, HWND_TOP, IDC_ARROW, MA_NOACTIVATE,
-    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SW_HIDE, SW_SHOWNA, ULW_ALPHA,
-    USER_TIMER_MINIMUM, WM_ERASEBKGND, WM_MOUSEACTIVATE, WNDCLASSW, WS_CHILD, WS_CLIPSIBLINGS,
-    WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT, WS_POPUP,
+    LoadCursorW, PostMessageW, RegisterClassW, SetTimer, SetWindowLongPtrW, SetWindowPos,
+    ShowWindow, UpdateLayeredWindow, GA_ROOT, GWLP_USERDATA, HWND_MESSAGE, HWND_TOP, IDC_ARROW,
+    MA_NOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SW_HIDE, SW_SHOWNA,
+    ULW_ALPHA, USER_TIMER_MINIMUM, WM_APP, WM_ERASEBKGND, WM_MOUSEACTIVATE, WNDCLASSW, WS_CHILD,
+    WS_CLIPSIBLINGS, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
+    WS_POPUP,
 };
 use wry::WebViewExtWindows;
 
@@ -191,9 +192,9 @@ struct State {
     /// Auxiliary floating chrome popover (e.g., TopBar extensions/downloads dropdown).
     popover: Option<Rect>,
     card_clip: Option<(Vec<(PhysicalRect, i32)>, Vec<PhysicalRect>)>,
-    /// The card on its way in or out, and the timer that steps the cut.
+    /// The card on its way in or out, and whether a DWM VSync tick is pending.
     card_motion: Option<CardMotion>,
-    card_tick: Option<super::ContentPolicyTimeout>,
+    card_tick_pending: bool,
 }
 
 /// A hidden sidebar's card sliding in or out, as the share of its slide that
@@ -439,7 +440,7 @@ impl Stage {
             popover: None,
             card_clip: None,
             card_motion: None,
-            card_tick: None,
+            card_tick_pending: false,
         }));
         CAPTION_STAGES.with(|stages| {
             stages
@@ -1912,43 +1913,118 @@ fn settle_card(state: &Rc<RefCell<State>>) {
     }
 }
 
-/// Moves the card's cut on by a display frame's worth, on the stage's own
-/// frame-paced timer, until the card arrives.
+const WM_CARD_VSYNC: u32 = WM_APP + 0x41;
+
+thread_local! {
+    static CARD_VSYNC_QUEUE: RefCell<Vec<Weak<RefCell<State>>>> = const { RefCell::new(Vec::new()) };
+    static CARD_VSYNC_PACER: RefCell<Option<(HWND, std::sync::mpsc::SyncSender<()>)>> = const { RefCell::new(None) };
+}
+
+unsafe extern "system" fn card_vsync_wnd_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    if msg == WM_CARD_VSYNC {
+        let pending: Vec<Weak<RefCell<State>>> = CARD_VSYNC_QUEUE.with(|q| {
+            q.try_borrow_mut()
+                .map(|mut v| std::mem::take(&mut *v))
+                .unwrap_or_default()
+        });
+        for weak in pending {
+            if let Some(state) = weak.upgrade() {
+                if let Ok(mut current) = state.try_borrow_mut() {
+                    current.card_tick_pending = false;
+                }
+                settle_card(&state);
+            }
+        }
+        return LRESULT(0);
+    }
+    DefWindowProcW(hwnd, msg, wparam, lparam)
+}
+
+fn ensure_card_vsync_pacer() -> Option<std::sync::mpsc::SyncSender<()>> {
+    CARD_VSYNC_PACER.with(|cell| {
+        if let Some((_, tx)) = cell.borrow().as_ref() {
+            return Some(tx.clone());
+        }
+        let class_name: Vec<u16> = "ZephiumCardVsync\0".encode_utf16().collect();
+        let instance = unsafe { GetModuleHandleW(None) }.ok()?;
+        let wc = WNDCLASSW {
+            lpfnWndProc: Some(card_vsync_wnd_proc),
+            hInstance: instance.into(),
+            lpszClassName: PCWSTR(class_name.as_ptr()),
+            ..Default::default()
+        };
+        unsafe { RegisterClassW(&wc) };
+        let hwnd = unsafe {
+            CreateWindowExW(
+                Default::default(),
+                PCWSTR(class_name.as_ptr()),
+                PCWSTR::null(),
+                Default::default(),
+                0,
+                0,
+                0,
+                0,
+                Some(HWND_MESSAGE),
+                None,
+                Some(instance.into()),
+                None,
+            )
+        }
+        .ok()?;
+        let (tx, rx) = std::sync::mpsc::sync_channel::<()>(1);
+        let hwnd_raw = hwnd.0 as isize;
+        std::thread::Builder::new()
+            .name("card-vsync".into())
+            .spawn(move || {
+                while rx.recv().is_ok() {
+                    let _ = unsafe { DwmFlush() };
+                    let target = HWND(hwnd_raw as *mut std::ffi::c_void);
+                    let _ = unsafe { PostMessageW(Some(target), WM_CARD_VSYNC, WPARAM(0), LPARAM(0)) };
+                }
+            })
+            .ok()?;
+        *cell.borrow_mut() = Some((hwnd, tx.clone()));
+        Some(tx)
+    })
+}
+
+/// Moves the card's cut on by one display refresh (`DwmFlush`), so 144 Hz / high-refresh
+/// monitors step at native VSync rather than Win32 `SetTimer`'s 15.6 ms (~64 Hz) cap.
 fn step_card(state: &Rc<RefCell<State>>) {
     if state
         .try_borrow()
-        .map_or(true, |state| state.card_tick.is_some())
+        .map_or(true, |state| state.card_tick_pending)
     {
         return;
     }
-    let weak = Rc::downgrade(state);
-    let tick = super::schedule_browser_timeout(Duration::from_millis(1), move || {
-        let Some(state) = weak.upgrade() else {
-            return;
-        };
+    if let Some(tx) = ensure_card_vsync_pacer() {
         if let Ok(mut current) = state.try_borrow_mut() {
-            current.card_tick = None;
+            current.card_tick_pending = true;
         }
-        settle_card(&state);
-    });
-    if tick.is_none() {
-        // With no timer to step it, the card's cut goes straight to where the
-        // card is going rather than staying part way.
-        if let Ok(mut current) = state.try_borrow_mut() {
-            if current
-                .card_motion
-                .take()
-                .is_some_and(|motion| motion.to >= 1.0)
-            {
-                current.card = None;
+        CARD_VSYNC_QUEUE.with(|q| {
+            if let Ok(mut queue) = q.try_borrow_mut() {
+                queue.push(Rc::downgrade(state));
             }
-        }
-        settle_card(state);
+        });
+        let _ = tx.try_send(());
         return;
     }
+    // Fallback if message-only window cannot be created.
     if let Ok(mut current) = state.try_borrow_mut() {
-        current.card_tick = tick;
+        if current
+            .card_motion
+            .take()
+            .is_some_and(|motion| motion.to >= 1.0)
+        {
+            current.card = None;
+        }
     }
+    settle_card(state);
 }
 
 /// Narrows a page's rounded region to the part of it inside the stage, which
