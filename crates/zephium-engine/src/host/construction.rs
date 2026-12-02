@@ -1490,6 +1490,32 @@ impl EngineHost {
                 );
                 // A new window does not say which frame asked, so no kept
                 // answer opens it.
+                if features
+                    .size
+                    .is_some_and(|s| (s.width - 911.0).abs() < 2.0 && (s.height - 611.0).abs() < 2.0)
+                {
+                    permit.emit(
+                        &popup_sink,
+                        EngineEvent::NewWindowRequested {
+                            id: source.get(),
+                            url: format!("aether-link-drag-start:{url}"),
+                        },
+                    );
+                    return wry::NewWindowResponse::Deny;
+                }
+                if features
+                    .size
+                    .is_some_and(|s| (s.width - 912.0).abs() < 2.0 && (s.height - 612.0).abs() < 2.0)
+                {
+                    permit.emit(
+                        &popup_sink,
+                        EngineEvent::NewWindowRequested {
+                            id: source.get(),
+                            url: format!("aether-link-drag-end:{url}"),
+                        },
+                    );
+                    return wry::NewWindowResponse::Deny;
+                }
                 if features.user_initiated
                     && features
                         .size
@@ -1748,8 +1774,15 @@ document.addEventListener("auxclick",function(e){{
       }}catch(_){{}}
     }}
     showDropZone(u);
+    try{{origOpen.call(window,u,"_blank","popup,width=911,height=611");}}catch(_){{}}
   }},true);
-  document.addEventListener("dragend",hideDropZone,true);
+  document.addEventListener("dragend",function(){{
+    var u=draggedUrl;
+    hideDropZone();
+    if(u){{
+      try{{origOpen.call(window,u,"_blank","popup,width=912,height=612");}}catch(_){{}}
+    }}
+  }},true);
   document.addEventListener("drop",hideDropZone,false);
   window.addEventListener("blur",hideDropZone);
   document.addEventListener("keydown",function(e){{if(e.key==="Escape")hideDropZone();}},true);

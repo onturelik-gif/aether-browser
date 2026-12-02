@@ -26,6 +26,7 @@
   import SpaceGlyph from "$features/tabs/components/SpaceGlyph.svelte";
   const loadSpaceSwitcher = () => import("$features/tabs/components/SpaceSwitcher.svelte");
   import { surface } from "$domain/surface";
+  import { uiCommands as ui } from "$domain/ui-commands";
   import { updates } from "$domain/updates";
   import { commands } from "$shared/ipc/bindings";
   import { reducedMotion } from "$shared/lib/motion";
@@ -316,6 +317,27 @@
     e.stopPropagation();
     void commands.runCommand(`tab.openBg=${target.before ?? ""}|${url}`).catch(() => {});
   }
+
+  let lastLinkDropSeq = 0;
+  $effect(() => {
+    const cmd = ui.uiCommand();
+    if (!cmd.id.startsWith("linkDrag.drop=") || cmd.seq === lastLinkDropSeq) return;
+    lastLinkDropSeq = cmd.seq;
+    const payload = cmd.id.slice("linkDrag.drop=".length);
+    const sep = payload.indexOf("|");
+    if (sep === -1) return;
+    const [xs, ys] = payload.slice(0, sep).split(",");
+    const x = Number(xs);
+    const y = Number(ys);
+    const url = payload.slice(sep + 1);
+    if (!Number.isFinite(x) || !Number.isFinite(y) || !url) return;
+    const rowRect = headerEl?.querySelector(".topbar-tabs-row")?.getBoundingClientRect();
+    if (!rowRect) return;
+    if (x >= rowRect.left && x <= rowRect.right && y >= 0 && y <= rowRect.bottom + 8) {
+      const target = computeTabDrop(x, new Set());
+      void commands.runCommand(`tab.openBg=${target.before ?? ""}|${url}`).catch(() => {});
+    }
+  });
 
   const STORAGE_PREFIX = "aether.group.name:";
 

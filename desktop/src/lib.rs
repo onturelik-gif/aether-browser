@@ -7861,7 +7861,23 @@ fn finish_browser_setup(
         Projection::FindResult(result) => {
             emit_to_privileged(&emit_handle, MAIN_LABEL, EVENT_FIND, &result)
         }
-        Projection::UiCommand(id) => {
+        Projection::UiCommand(mut id) => {
+            #[cfg(target_os = "windows")]
+            if let Some(url) = id.strip_prefix("linkDrag.end=").map(str::to_owned) {
+                if let Some(win) = emit_handle.get_webview_window(MAIN_LABEL) {
+                    let mut pt = windows::Win32::Foundation::POINT::default();
+                    let ok = unsafe {
+                        windows::Win32::UI::WindowsAndMessaging::GetCursorPos(&mut pt).is_ok()
+                    };
+                    if ok {
+                        if let (Ok(inner), Ok(scale)) = (win.inner_position(), win.scale_factor()) {
+                            let lx = ((pt.x - inner.x) as f64 / scale).round() as i32;
+                            let ly = ((pt.y - inner.y) as f64 / scale).round() as i32;
+                            id = format!("linkDrag.drop={lx},{ly}|{url}");
+                        }
+                    }
+                }
+            }
             if id.starts_with("preference.search.") {
                 search_providers::cancel_all();
             }

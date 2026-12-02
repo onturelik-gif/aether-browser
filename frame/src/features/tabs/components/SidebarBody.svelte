@@ -3,7 +3,7 @@
   import { rememberScroll } from "$shared/ui/scroll-memory";
   import { Add01Icon } from "@hugeicons/core-free-icons";
   import { tabs } from "$domain/tabs";
-  import * as tabDrag from "$session/tab-drag.svelte";
+  import { uiCommands as ui } from "$domain/ui-commands";
   import { preferences } from "$domain/preferences";
   import { commands } from "$shared/ipc/bindings";
   import Icon from "$shared/ui/Icon";
@@ -236,6 +236,27 @@
     e.stopPropagation();
     void commands.runCommand(`tab.openBg=${beforeId ?? ""}|${url}`).catch(() => {});
   }
+
+  let lastSidebarDropSeq = 0;
+  $effect(() => {
+    const cmd = ui.uiCommand();
+    if (!cmd.id.startsWith("linkDrag.drop=") || cmd.seq === lastSidebarDropSeq) return;
+    lastSidebarDropSeq = cmd.seq;
+    const payload = cmd.id.slice("linkDrag.drop=".length);
+    const sep = payload.indexOf("|");
+    if (sep === -1) return;
+    const [xs, ys] = payload.slice(0, sep).split(",");
+    const x = Number(xs);
+    const y = Number(ys);
+    const url = payload.slice(sep + 1);
+    if (!Number.isFinite(x) || !Number.isFinite(y) || !url) return;
+    const rect = todayWrapEl?.getBoundingClientRect();
+    if (!rect || rect.width === 0 || rect.height === 0) return;
+    if (x >= rect.left - 8 && x <= rect.right + 8 && y >= rect.top - 8 && y <= rect.bottom + 24) {
+      const res = computeSidebarLinkDrop(y);
+      void commands.runCommand(`tab.openBg=${res.beforeId ?? ""}|${url}`).catch(() => {});
+    }
+  });
 
   const todaySplitIndex = $derived(
     typeof newTabPos === "number" ? Math.min(Math.max(0, newTabPos), today.length) : 0,

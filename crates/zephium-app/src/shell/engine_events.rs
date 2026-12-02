@@ -469,6 +469,14 @@ impl Shell {
                 }
             }
             EngineEvent::NewWindowRequested { id, url } => {
+                if let Some(drag_url) = url.strip_prefix("aether-link-drag-start:") {
+                    (self.emit)(Projection::UiCommand(format!("linkDrag.start={drag_url}")));
+                    return;
+                }
+                if let Some(drag_url) = url.strip_prefix("aether-link-drag-end:") {
+                    (self.emit)(Projection::UiCommand(format!("linkDrag.end={drag_url}")));
+                    return;
+                }
                 if let Some(glance_url) = url.strip_prefix("aether-glance:") {
                     self.open_glance(id, glance_url);
                 } else {

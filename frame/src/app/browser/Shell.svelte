@@ -453,8 +453,46 @@
     });
   });
   let sidebarBody = $state<ReturnType<typeof SidebarBody>>();
+  let sidebarGlanceDropEl = $state<HTMLDivElement>();
   let sidebarLinkDragActive = $state(false);
   let sidebarGlanceOver = $state(false);
+  let lastShellLinkSeq = 0;
+
+  $effect(() => {
+    const cmd = ui.uiCommand();
+    if (cmd.seq === lastShellLinkSeq) return;
+    if (cmd.id.startsWith("linkDrag.start=")) {
+      lastShellLinkSeq = cmd.seq;
+      sidebarLinkDragActive = true;
+      return;
+    }
+    if (cmd.id.startsWith("linkDrag.drop=") || cmd.id.startsWith("linkDrag.end=")) {
+      lastShellLinkSeq = cmd.seq;
+      if (cmd.id.startsWith("linkDrag.drop=")) {
+        const payload = cmd.id.slice("linkDrag.drop=".length);
+        const sep = payload.indexOf("|");
+        if (sep !== -1 && sidebarGlanceDropEl) {
+          const [xs, ys] = payload.slice(0, sep).split(",");
+          const x = Number(xs);
+          const y = Number(ys);
+          const url = payload.slice(sep + 1);
+          const rect = sidebarGlanceDropEl.getBoundingClientRect();
+          if (
+            url &&
+            rect.width > 0 &&
+            x >= rect.left - 6 &&
+            x <= rect.right + 6 &&
+            y >= rect.top - 6 &&
+            y <= rect.bottom + 6
+          ) {
+            void commands.runCommand(`glance.open=${url}`).catch(() => {});
+          }
+        }
+      }
+      sidebarLinkDragActive = false;
+      sidebarGlanceOver = false;
+    }
+  });
 
   function sidebarHasLinkDrag(dt: DataTransfer | null): boolean {
     if (!dt) return false;
@@ -694,6 +732,7 @@
             {#if sidebarLinkDragActive}
               <!-- svelte-ignore a11y_no_static_element_interactions -->
               <div
+                bind:this={sidebarGlanceDropEl}
                 class="sidebar-glance-drop"
                 data-over={sidebarGlanceOver || undefined}
                 ondragenter={(e) => {
