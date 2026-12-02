@@ -238,6 +238,39 @@ impl Shell {
             splits = None;
         }
 
+        let vault_profile_id = self
+            .store
+            .app_setting("vault.profile-id")
+            .and_then(|raw| ProfileId::parse(&raw));
+        let is_vault_profile = |pid: ProfileId| {
+            vault_profile_id == Some(pid)
+                || self
+                    .profiles
+                    .get(pid)
+                    .is_some_and(|p| p.name == "Özel Alan")
+        };
+        if active_space
+            .and_then(|sid| self.spaces.get(sid))
+            .is_some_and(|s| is_vault_profile(s.profile))
+        {
+            let normal_profile = self
+                .store
+                .app_setting("vault.return-profile-id")
+                .and_then(|raw| ProfileId::parse(&raw))
+                .filter(|pid| !is_vault_profile(*pid) && self.profiles.get(*pid).is_some())
+                .or_else(|| {
+                    self.profiles
+                        .default_profile()
+                        .filter(|pid| !is_vault_profile(*pid))
+                });
+            active_space = normal_profile.and_then(|pid| {
+                self.remembered_space(pid)
+                    .or_else(|| self.spaces.first_for(pid))
+            });
+            focused = None;
+            splits = None;
+        }
+
         let Some(space) = active_space
             .or_else(|| {
                 self.profiles

@@ -2029,10 +2029,46 @@ impl Hub {
         }
         Self::reconcile_blocker_cohort_for_session_commit(&tx, &registry)?;
         let composer_erased = super::work_composer::retain_scopes(&tx, &state)?;
-        let last = state
+        let vault_profile_id: Option<String> = tx
+            .query_row(
+                "SELECT value FROM app_setting WHERE key = 'vault.profile-id'",
+                [],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let return_profile_id: Option<String> = tx
+            .query_row(
+                "SELECT value FROM app_setting WHERE key = 'vault.return-profile-id'",
+                [],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let is_vault = |pid: ProfileId| {
+            vault_profile_id.as_deref() == Some(pid.to_string().as_str())
+                || state
+                    .profiles
+                    .iter()
+                    .any(|p| p.id == pid && p.name == "Özel Alan")
+        };
+        let active_profile = state
             .active_space
             .and_then(|sp| state.spaces.iter().find(|x| x.id == sp))
-            .map(|x| x.profile)
+            .map(|x| x.profile);
+        let last = active_profile
+            .filter(|pid| !is_vault(*pid))
+            .or_else(|| {
+                return_profile_id
+                    .as_deref()
+                    .and_then(ProfileId::parse)
+                    .filter(|pid| !is_vault(*pid) && state.profiles.iter().any(|p| p.id == *pid))
+            })
+            .or_else(|| {
+                state
+                    .profiles
+                    .iter()
+                    .find(|p| !is_vault(p.id))
+                    .map(|p| p.id)
+            })
             .or_else(|| state.profiles.first().map(|p| p.id));
         tx.execute(
             "INSERT INTO state(id, last_profile) VALUES (1, ?1)
