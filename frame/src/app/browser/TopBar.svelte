@@ -25,6 +25,7 @@
   import { profiles, vault } from "$domain/profiles";
   import SpaceGlyph from "$features/tabs/components/SpaceGlyph.svelte";
   const loadSpaceSwitcher = () => import("$features/tabs/components/SpaceSwitcher.svelte");
+  const loadSpaceEditor = () => import("$features/tabs/components/SpaceEditor.svelte");
   import { surface } from "$domain/surface";
   import { uiCommands as ui } from "$domain/ui-commands";
   import { updates } from "$domain/updates";
@@ -223,16 +224,16 @@
         return;
       }
       const outsideWindow =
-      e.clientX < -16 ||
-      e.clientX > window.innerWidth + 16 ||
-      e.clientY < -16 ||
-      e.clientY > window.innerHeight + 16;
-    if (outsideWindow) {
-      const sx = Math.round(window.screenX + e.clientX);
-      const sy = Math.round(window.screenY + e.clientY);
-      void commands.runCommand(`tab.detach=${cur.id},${sx},${sy}`).catch(() => {});
-      return;
-    }
+        x < -16 ||
+        x > window.innerWidth + 16 ||
+        y < -16 ||
+        y > window.innerHeight + 16;
+      if (outsideWindow) {
+        const sx = Math.round(window.screenX + x);
+        const sy = Math.round(window.screenY + y);
+        void commands.runCommand(`tab.detach=${id},${sx},${sy}`).catch(() => {});
+        return;
+      }
     const barBottom = headerEl?.getBoundingClientRect().bottom ?? 108;
       if (y > barBottom) {
         tabs.dropTab(id, x, y);
@@ -466,6 +467,8 @@
   let utilityOpen = $state(false);
   let profileOpen = $state(false);
   let spaceOpen = $state(false);
+  let editingSpace = $state<import("$shared/ipc/bindings").SpaceView | null>(null);
+  let editingSpaceFresh = $state(false);
   let spaceChipEl = $state<HTMLButtonElement>();
   let spacePopoverEl = $state<HTMLDivElement>();
   let spacePopoverPos = $state<{ x: number; y: number }>({ x: 8, y: 40 });
@@ -473,10 +476,16 @@
   let allSpaces = $derived(tabs.spaces());
   let inVault = $derived(vault.inVault());
 
+  function closeTopSpaceMenu() {
+    spaceOpen = false;
+    editingSpace = null;
+    editingSpaceFresh = false;
+    void commands.runCommand("topbar.popover=off").catch(() => {});
+  }
+
   function toggleTopSpaceMenu() {
     if (spaceOpen) {
-      spaceOpen = false;
-      void commands.runCommand("topbar.popover=off").catch(() => {});
+      closeTopSpaceMenu();
       return;
     }
     const rect = spaceChipEl?.getBoundingClientRect();
@@ -510,13 +519,11 @@
     const onDown = (e: PointerEvent) => {
       const target = e.target as HTMLElement | null;
       if (target?.closest(".topbar-space-popover") || target?.closest(".topbar-space-chip")) return;
-      spaceOpen = false;
-      void commands.runCommand("topbar.popover=off").catch(() => {});
+      closeTopSpaceMenu();
     };
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
-        spaceOpen = false;
-        void commands.runCommand("topbar.popover=off").catch(() => {});
+        closeTopSpaceMenu();
       }
     };
     window.addEventListener("pointerdown", onDown, true);
@@ -1351,28 +1358,47 @@
     style:left="{spacePopoverPos.x}px"
     style:top="{spacePopoverPos.y}px"
   >
-    {#await loadSpaceSwitcher() then { default: SpaceSwitcher }}
-      <SpaceSwitcher
-        spaces={allSpaces}
-        active={activeSpace?.id ?? null}
-        open={spaceOpen}
-        onchoose={(id) => {
-          void tabs.switchSpace(id);
-          spaceOpen = false;
-          void commands.runCommand("topbar.popover=off").catch(() => {});
-        }}
-        onedit={() => {}}
-        onnew={() => {
-          void commands.runCommand("space.new");
-          spaceOpen = false;
-          void commands.runCommand("topbar.popover=off").catch(() => {});
-        }}
-        ondone={() => {
-          spaceOpen = false;
-          void commands.runCommand("topbar.popover=off").catch(() => {});
-        }}
-      />
-    {/await}
+    {#if editingSpace !== null}
+      {#key editingSpace.id}
+        {#await loadSpaceEditor() then { default: SpaceEditor }}
+          <SpaceEditor
+            space={editingSpace}
+            fresh={editingSpaceFresh}
+            deletable={allSpaces.length > 1}
+            onclose={(done) => {
+              editingSpace = null;
+              editingSpaceFresh = false;
+              if (done) {
+                closeTopSpaceMenu();
+              }
+            }}
+          />
+        {/await}
+      {/key}
+    {:else}
+      {#await loadSpaceSwitcher() then { default: SpaceSwitcher }}
+        <SpaceSwitcher
+          spaces={allSpaces}
+          active={activeSpace?.id ?? null}
+          open={spaceOpen}
+          onchoose={(id) => {
+            void tabs.switchSpace(id);
+            closeTopSpaceMenu();
+          }}
+          onedit={(space, rename) => {
+            editingSpace = space;
+            editingSpaceFresh = Boolean(rename);
+          }}
+          onnew={() => {
+            void commands.runCommand("space.new");
+            closeTopSpaceMenu();
+          }}
+          ondone={() => {
+            closeTopSpaceMenu();
+          }}
+        />
+      {/await}
+    {/if}
   </div>
 {/if}
 

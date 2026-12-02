@@ -313,6 +313,8 @@ impl Shell {
                 self.items.set_lifecycle(id, Lifecycle::Inactive);
             }
         }
+        #[cfg(target_os = "windows")]
+        self.suspend_profile_web_extensions(leaving);
         if let Some(window) = self.windows.focused_mut() {
             window.profile = profile;
             window.space = space;
@@ -322,6 +324,8 @@ impl Shell {
         if !self.start_blocker_profile(profile) {
             crate::diagnostic!("profiles: content policy compilation was not admitted");
         }
+        #[cfg(target_os = "windows")]
+        self.resume_profile_web_extensions(profile);
         let returning = self
             .roster
             .left_at

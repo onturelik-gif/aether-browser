@@ -51,6 +51,48 @@ impl Shell {
         }
     }
 
+    #[cfg(target_os = "windows")]
+    pub(super) fn suspend_profile_web_extensions(&mut self, profile: ProfileId) {
+        let installs: Vec<ExtensionInstallId> = self
+            .web_extensions
+            .loaded
+            .get(&profile)
+            .map(|map| map.keys().copied().collect())
+            .unwrap_or_default();
+        for install in installs {
+            self.web_extensions.status.remove(&install);
+            let _ = self.engine.unload_web_extension(profile, install);
+        }
+    }
+
+    #[cfg(target_os = "windows")]
+    pub(super) fn resume_profile_web_extensions(&mut self, profile: ProfileId) {
+        let wanted: Vec<(ExtensionInstallId, WebExtensionLoad)> = self
+            .web_extensions
+            .loaded
+            .get(&profile)
+            .map(|map| map.iter().map(|(id, load)| (*id, load.clone())).collect())
+            .unwrap_or_default();
+        for (id, load) in wanted {
+            if matches!(
+                self.web_extensions.status.get(&id),
+                Some(WebExtensionStatus::Loading | WebExtensionStatus::Running(_))
+            ) {
+                continue;
+            }
+            self.web_extensions
+                .status
+                .insert(id, WebExtensionStatus::Loading);
+            if self.engine.load_web_extension(profile, load) != NativeDispatch::Scheduled {
+                self.web_extensions.status.insert(
+                    id,
+                    WebExtensionStatus::Failed("The browser could not start it.".into()),
+                );
+            }
+        }
+        self.pump_waiting_windows_extensions();
+    }
+
     pub(super) fn set_prepared_web_extensions(
         &mut self,
         profile: ProfileId,
