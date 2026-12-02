@@ -267,7 +267,6 @@ impl Shell {
                 self.remembered_space(pid)
                     .or_else(|| self.spaces.first_for(pid))
             });
-            focused = None;
             splits = None;
         }
 
