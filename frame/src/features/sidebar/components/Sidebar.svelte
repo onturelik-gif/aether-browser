@@ -298,14 +298,12 @@
     if (CUT_TO_CARD) {
       // The card sets off first, so the cut never runs ahead of it.
       peeking = true;
-      requestAnimationFrame(() =>
-        requestAnimationFrame(() => {
-          if (generation === peekGeneration && away && peeking) {
-            chromeRaised = true;
-            void commands.sidebarPeek(true, true, slides());
-          }
-        }),
-      );
+      requestAnimationFrame(() => {
+        if (generation === peekGeneration && away && peeking) {
+          chromeRaised = true;
+          void commands.sidebarPeek(true, true, slides());
+        }
+      });
       return;
     }
     // Native stacks the chrome over the page before the card slides in, so
@@ -334,6 +332,8 @@
   };
   function release() {
     clearTimeout(linger);
+    clearTimeout(lowered);
+    lowered = undefined;
     const settling = Math.max(0, opened + SETTLE_MS - performance.now());
     linger = setTimeout(
       () => {
@@ -672,7 +672,10 @@
     border-radius: var(--content-radius);
     background: var(--sidebar-card);
     box-shadow: var(--shadow-overlay);
-    translate: calc(-100% - 24px) 0;
+    transform: translate3d(calc(-100% - 24px), 0, 0);
+    will-change: transform;
+    contain: layout style;
+    backface-visibility: hidden;
   }
 
   /* On its way out beside the new tab: where it stood, out of the row. */
@@ -682,7 +685,7 @@
   }
 
   .browser-sidebar[data-hidden][data-armed] {
-    transition: translate var(--motion-page) var(--ease-emphasized);
+    transition: transform var(--motion-page) var(--ease-emphasized);
   }
 
   /* Cut to, the card wears the corners Windows gives its pages, so its own
@@ -692,7 +695,7 @@
   }
 
   .browser-sidebar[data-hidden][data-peek] {
-    translate: 0 0;
+    transform: translate3d(0, 0, 0);
   }
 
   /* Hidden over a page, the column's contents fade while the page covers
