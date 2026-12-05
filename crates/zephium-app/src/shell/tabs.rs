@@ -976,13 +976,8 @@ impl Shell {
             space,
             section: SpaceSection::Today,
         };
-        let source_folder = self.items.get(source).and_then(|item| item.parent);
-        if let Some(folder_id) = source_folder {
-            self.items.move_tab_to_folder(child, folder_id);
-        } else {
-            let next = self.linked_insert_anchor(source, placement);
-            self.items.move_tab_to_root(child, placement, next);
-        }
+        let next = self.linked_insert_anchor(source, placement);
+        self.items.move_tab_to_root(child, placement, next);
         if !foreground {
             self.last_linked_child = Some((source, child));
         }

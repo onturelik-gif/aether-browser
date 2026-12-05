@@ -3384,8 +3384,11 @@ export type TabMenuContext = {
 	muted: boolean,
 	/**  The document whose camera or microphone is in use. */
 	capture: string | null,
+	/**
+	 *  Only what acts on the page's camera, microphone and sound, for the
+	 *  in-use indicator.
+	 */
 	media_only: boolean,
-	grouped?: boolean,
 };
 
 export type TabSwitcherAction = { type: "step"; reverse: boolean } | { type: "select"; index: number } | { type: "commit" } | { type: "cancel" } | { type: "close" } |

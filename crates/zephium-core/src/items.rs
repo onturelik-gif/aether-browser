@@ -316,138 +316,18 @@ impl Items {
         true
     }
 
-    /// Moves a root folder/tab group (along with its children) before `before` (or to end).
-    pub fn move_folder_to_root(
-        &mut self,
-        folder: ItemId,
-        placement: Placement,
-        before: Option<ItemId>,
-    ) -> bool {
-        let Some(item) = self
-            .items
-            .get(&folder)
-            .filter(|item| matches!(item.kind, ItemKind::Folder { .. }))
-        else {
-            return false;
-        };
-        if before == Some(folder) {
-            return item.placement == placement && item.parent.is_none();
-        }
-        let old_placement = item.placement;
-        if let Some(roots) = self.roots.get_mut(&old_placement) {
-            roots.retain(|entry| *entry != folder);
-        }
-        let target = self.roots.entry(placement).or_default();
-        let index = before
-            .and_then(|b| target.iter().position(|entry| *entry == b))
-            .unwrap_or(target.len());
-        target.insert(index, folder);
-        if let Some(item) = self.items.get_mut(&folder) {
-            item.parent = None;
-            item.placement = placement;
-        }
-        true
-    }
-
-    /// Creates a new root folder/tab group at `placement`.
-    pub fn insert_folder(&mut self, id: ItemId, placement: Placement, name: String) -> bool {
-        self.insert(Item {
-            id,
-            parent: None,
-            placement,
-            kind: ItemKind::Folder { name },
-        })
-    }
-
-    /// Moves an existing tab into an existing folder/group in the same space.
-    pub fn move_tab_to_folder(&mut self, id: ItemId, folder: ItemId) -> bool {
-        let Some(folder_item) = self
-            .items
-            .get(&folder)
-            .filter(|item| matches!(item.kind, ItemKind::Folder { .. }))
-        else {
-            return false;
-        };
-        let folder_placement = folder_item.placement;
-        let Some(item) = self.items.get(&id).filter(|item| item.tab().is_some()) else {
-            return false;
-        };
-        if item.parent == Some(folder) {
-            return true;
-        }
-        let old_parent = item.parent;
-        let old_placement = item.placement;
-        let siblings = match old_parent {
-            Some(parent) => self.children.get_mut(&parent),
-            None => self.roots.get_mut(&old_placement),
-        };
-        if let Some(siblings) = siblings {
-            siblings.retain(|entry| *entry != id);
-        }
-        self.children.entry(folder).or_default().push(id);
-        if let Some(item) = self.items.get_mut(&id) {
-            item.parent = Some(folder);
-            item.placement = folder_placement;
-        }
-        if let Some(old_folder) = old_parent {
-            if self
-                .children
-                .get(&old_folder)
-                .is_some_and(Vec::is_empty)
-            {
-                if let Some(roots) = self.roots.get_mut(&old_placement) {
-                    roots.retain(|entry| *entry != old_folder);
-                }
-                self.children.remove(&old_folder);
-                self.items.remove(&old_folder);
-            }
-        }
-        true
-    }
-
-    /// Removes a tab from its parent group back to root right after the group,
-    /// deleting the group if it becomes empty.
-    pub fn ungroup_tab(&mut self, id: ItemId) -> bool {
-        let Some(item) = self.items.get(&id).filter(|item| item.tab().is_some()) else {
-            return false;
-        };
-        let Some(folder) = item.parent else {
-            return false;
-        };
-        let placement = item.placement;
-        let next = self
-            .roots(placement)
-            .iter()
-            .position(|entry| *entry == folder)
-            .and_then(|idx| self.roots(placement).get(idx + 1))
-            .copied();
-        if !self.move_tab_to_root(id, placement, next) {
-            return false;
-        }
-        if self.children.get(&folder).is_some_and(Vec::is_empty) {
-            if let Some(roots) = self.roots.get_mut(&placement) {
-                roots.retain(|entry| *entry != folder);
-            }
-            self.children.remove(&folder);
-            self.items.remove(&folder);
-        }
-        true
-    }
-
     pub fn remove(&mut self, id: ItemId) -> Vec<Effect> {
         let Some(item) = self.items.get(&id) else {
             return Vec::new();
         };
-        let old_parent = item.parent;
-        let old_placement = item.placement;
-        match old_parent {
+        match item.parent {
             Some(parent) => {
                 if let Some(list) = self.children.get_mut(&parent) {
                     list.retain(|x| *x != id);
                 }
             }
             None => {
-                if let Some(list) = self.roots.get_mut(&old_placement) {
+                if let Some(list) = self.roots.get_mut(&item.placement) {
                     list.retain(|x| *x != id);
                 }
             }
@@ -462,20 +342,6 @@ impl Items {
                 if removed.tab().is_some_and(TabState::has_view) {
                     effects.push(Effect::Close { id: next });
                 }
-            }
-        }
-        if let Some(folder) = old_parent {
-            if self.children.get(&folder).is_some_and(Vec::is_empty)
-                && self
-                    .items
-                    .get(&folder)
-                    .is_some_and(|f| matches!(f.kind, ItemKind::Folder { .. }))
-            {
-                if let Some(roots) = self.roots.get_mut(&old_placement) {
-                    roots.retain(|entry| *entry != folder);
-                }
-                self.children.remove(&folder);
-                self.items.remove(&folder);
             }
         }
         effects

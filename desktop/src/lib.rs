@@ -4225,15 +4225,7 @@ fn execute_command_or(
         }
         return accepted_ui_operation();
     }
-    if id.starts_with("glance.open=")
-        || id.starts_with("tab.openBg=")
-        || id.starts_with("tab.groupNew=")
-        || id.starts_with("tab.groupAdd=")
-        || id.starts_with("tab.groupAddLast=")
-        || id.starts_with("tab.groupMove=")
-        || id.starts_with("tab.groupClose=")
-        || id.starts_with("tab.ungroup=")
-    {
+    if id.starts_with("glance.open=") || id.starts_with("tab.openBg=") {
         return shell();
     }
     if let Some(arg) = id.strip_prefix("tab.detach=") {
@@ -4594,9 +4586,6 @@ fn execute_tab_menu_action(
         before: None,
     };
     match action {
-        "groupNew" => dispatch_operation(app, &shell, Command::Run(format!("tab.groupNew={id}"))),
-        "groupAddLast" => dispatch_operation(app, &shell, Command::Run(format!("tab.groupAddLast={id}"))),
-        "ungroup" => dispatch_operation(app, &shell, Command::Run(format!("tab.ungroup={id}"))),
         "reload" => dispatch_operation(app, &shell, Command::Reload(id)),
         "close" => dispatch_operation(app, &shell, Command::Close(id)),
         "duplicate" => dispatch_operation(app, &shell, tab_action(TabAction::Duplicate)),
@@ -6890,9 +6879,6 @@ struct TabMenuContext {
     /// Only what acts on the page's camera, microphone and sound, for the
     /// in-use indicator.
     media_only: bool,
-    /// Whether this tab is currently inside a tab group.
-    #[serde(default)]
-    grouped: bool,
 }
 
 /// `site_protected` is the page's protection standing, absent where site
@@ -7091,13 +7077,6 @@ fn build_tab_menu(
     let close = item(7, "Close Tab", true)?;
     let others = item(8, "Close Other Tabs", context.others)?;
     let below = item(9, "Close Tabs Below", context.below)?;
-    let group_new = MenuItemBuilder::with_id("tabmenu.groupNew", "Yeni Gruba Ekle").build(handle)?;
-    let group_add_last = MenuItemBuilder::with_id("tabmenu.groupAddLast", "Son Gruba Ekle").build(handle)?;
-    let ungroup = if context.grouped {
-        Some(MenuItemBuilder::with_id("tabmenu.ungroup", "Gruptan Çıkar").build(handle)?)
-    } else {
-        None
-    };
     let move_to = spaces::tab_menu_section(handle, &format!("tabmenu.{}", spaces::TAB_MENU_MOVE))?;
     let mut items: Vec<&dyn tauri::menu::IsMenuItem<tauri::Wry>> = vec![
         &reload,
@@ -7108,12 +7087,7 @@ fn build_tab_menu(
         &first,
         &keep,
         &split,
-        &group_new,
-        &group_add_last,
     ];
-    if let Some(ungroup) = &ungroup {
-        items.push(ungroup);
-    }
     if let Some(move_to) = &move_to {
         items.push(move_to);
     }

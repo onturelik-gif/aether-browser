@@ -88,10 +88,7 @@
   let bookmarksEl = $state<HTMLElement>();
   let tabDropBefore = $state<string | null>(null);
   let tabDropAtEnd = $state(false);
-  let tabDropIntoGroup = $state<string | null>(null);
   let groupDragKey = $state<string | null>(null);
-  let groupDrag = $state<{ key: string; pointerId: number; startX: number; active: boolean } | null>(null);
-  let groupDragJustFinished = false;
   let canScrollLeft = $state(false);
   let canScrollRight = $state(false);
 
@@ -251,14 +248,8 @@
     list: () => undefined,
     reorder: () => null,
     drop: ({ id, x, y, over, before }) => {
-      const intoGroup = tabDropIntoGroup;
       tabDropBefore = null;
       tabDropAtEnd = false;
-      tabDropIntoGroup = null;
-      if (intoGroup) {
-        void commands.runCommand(`tab.groupAdd=${id},${intoGroup}`).catch(() => {});
-        return;
-      }
       if (over?.closest("[data-essentials-drop]")) {
         if (tabDrag.keepable(id)) {
           void tabDrag.move(id, true, before);
@@ -291,39 +282,16 @@
     if (!g) {
       tabDropBefore = null;
       tabDropAtEnd = false;
-      tabDropIntoGroup = null;
       return;
     }
     const stripRect = tabStripEl?.getBoundingClientRect();
-    if (stripRect && tabStripEl && g.y >= stripRect.top - 12 && g.y <= stripRect.bottom + 12) {
-      const draggedEl = tabStripEl.querySelector<HTMLElement>(`[data-topbar-tab="${g.id}"]`);
-      const draggedGroupId = draggedEl?.dataset.groupId ?? null;
-      let matchedGroup: string | null = null;
-      const groupEls = Array.from(tabStripEl.querySelectorAll<HTMLElement>("[data-group-id]"));
-      for (const el of groupEls) {
-        const gid = el.dataset.groupId;
-        if (!gid || gid === draggedGroupId) continue;
-        const r = el.getBoundingClientRect();
-        const pad = r.width * 0.25;
-        if (g.x >= r.left + pad && g.x <= r.right - pad && g.y >= r.top && g.y <= r.bottom) {
-          matchedGroup = gid;
-          break;
-        }
-      }
-      if (matchedGroup) {
-        tabDropIntoGroup = matchedGroup;
-        tabDropBefore = null;
-        tabDropAtEnd = false;
-      } else {
-        tabDropIntoGroup = null;
-        const target = computeTabDrop(g.x, new Set([g.id]));
-        tabDropBefore = target.before;
-        tabDropAtEnd = target.atEnd;
-      }
+    if (stripRect && g.y >= stripRect.top - 12 && g.y <= stripRect.bottom + 12) {
+      const target = computeTabDrop(g.x, new Set([g.id]));
+      tabDropBefore = target.before;
+      tabDropAtEnd = target.atEnd;
     } else {
       tabDropBefore = null;
       tabDropAtEnd = false;
-      tabDropIntoGroup = null;
     }
     if (!stripRect || !tabStripEl) return;
     const edge = 36;
@@ -493,45 +461,11 @@
   }
 
   function closeGroupTabs(key: string) {
+    const ids = groupTabIds(key);
     closeTopMenus();
-    void commands.runCommand(`tab.groupClose=${key}`).catch(() => {});
-  }
-
-  function handleGroupPointerDown(e: PointerEvent, key: string) {
-    if (e.button !== 0) return;
-    groupDrag = { key, pointerId: e.pointerId, startX: e.clientX, active: false };
-    groupDragJustFinished = false;
-  }
-
-  function handleGroupPointerMove(e: PointerEvent) {
-    if (!groupDrag || groupDrag.pointerId !== e.pointerId) return;
-    if (!groupDrag.active) {
-      if (Math.abs(e.clientX - groupDrag.startX) < 6) return;
-      groupDrag = { ...groupDrag, active: true };
-      (e.currentTarget as HTMLElement)?.setPointerCapture?.(e.pointerId);
+    for (const tid of ids) {
+      tabs.close(tid);
     }
-    const ids = new Set(groupTabIds(groupDrag.key));
-    const target = computeTabDrop(e.clientX, ids);
-    tabDropBefore = target.before;
-    tabDropAtEnd = target.atEnd;
-  }
-
-  function handleGroupPointerUp(e: PointerEvent) {
-    const cur = groupDrag;
-    groupDrag = null;
-    tabDropBefore = null;
-    tabDropAtEnd = false;
-    if (!cur || !cur.active) return;
-    groupDragJustFinished = true;
-    const ids = new Set(groupTabIds(cur.key));
-    const target = computeTabDrop(e.clientX, ids);
-    void commands.runCommand(`tab.groupMove=${cur.key},${target.before ?? ""}`).catch(() => {});
-  }
-
-  function handleGroupPointerCancel() {
-    groupDrag = null;
-    tabDropBefore = null;
-    tabDropAtEnd = false;
   }
 
   function reloadGroupTabs(key: string) {
@@ -1032,22 +966,31 @@
           <button
             type="button"
             class={`topbar-group-chip aether-tint-${colorIdx}`}
-            data-group-id={unit.node.id}
-            data-group-drop-target={tabDropIntoGroup === unit.node.id ? "true" : undefined}
+            draggable="true"
             data-collapsed={collapsed || undefined}
             title={collapsed ? "Grubu aç · Sürükleyerek taşı · Sağ tık: Menü" : "Grubu daralt · Sürükleyerek taşı · Sağ tık: Menü"}
-            onpointerdown={(e) => handleGroupPointerDown(e, unit.node.id)}
-            onpointermove={handleGroupPointerMove}
-            onpointerup={handleGroupPointerUp}
-            onpointercancel={handleGroupPointerCancel}
-            onclick={() => {
-              if (groupDragJustFinished) {
-                groupDragJustFinished = false;
-                return;
-              }
-              toggleGroup(unit.key);
-            }}
+            onclick={() => toggleGroup(unit.key)}
             oncontextmenu={(e) => openGroupMenu(e, unit.key, unit.node.kind.name)}
+            ondragstart={() => {
+              groupDragKey = unit.key;
+            }}
+            ondragover={(e) => {
+              if (!groupDragKey) return;
+              e.preventDefault();
+            }}
+            ondrop={(e) => {
+              e.preventDefault();
+              if (!groupDragKey) return;
+              const ids = groupTabIds(groupDragKey);
+              const target = computeTabDrop(e.clientX, new Set(ids));
+              for (const tid of ids) {
+                void tabDrag.move(tid, false, target.before);
+              }
+              groupDragKey = null;
+            }}
+            ondragend={() => {
+              groupDragKey = null;
+            }}
           >
             {#if unit.groupMeta?.icon}
               <FavIcon
@@ -1068,7 +1011,6 @@
             {@const active = tab.id === activeId}
             {@const closable = !tabs.loneNewTab(tab.id)}
             {@const colorIdx = unit.kind === "tab" ? unit.groupColorIndex : undefined}
-            {@const tabGroupId = unit.node.parent_id ?? undefined}
             <div
               class={[
                 "topbar-tab",
@@ -1078,8 +1020,6 @@
               tabindex={active ? 0 : -1}
               aria-selected={active}
               data-topbar-tab={tab.id}
-              data-group-id={tabGroupId}
-              data-group-drop-target={tabGroupId && tabDropIntoGroup === tabGroupId ? "true" : undefined}
               data-drop-before={tabDropBefore === tab.id || undefined}
               data-active={active || undefined}
               ondragover={(e) => {
@@ -1775,13 +1715,6 @@
 
   .topbar-tab[data-drop-before] {
     box-shadow: inset 2px 0 0 #38bdf8;
-  }
-
-  .topbar-group-chip[data-group-drop-target="true"],
-  .topbar-tab[data-group-drop-target="true"] {
-    box-shadow: 0 0 0 2px #38bdf8;
-    transform: scale(1.03);
-    transition: transform 120ms ease, box-shadow 120ms ease;
   }
 
   .topbar-tab-strip[data-drop-end]::after {
