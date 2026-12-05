@@ -59,6 +59,7 @@ const defaults = {
   "vault.profile-id": "",
   "vault.pin-hash": "",
   "vault.return-profile-id": "",
+  "vault.keep-tabs": "true",
   "ui.theme": "zephium",
   "ui.theme-custom": "",
   "ui.window-tint": "0",

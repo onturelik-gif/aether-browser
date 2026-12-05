@@ -5,6 +5,7 @@
   import SegmentedControl from "$shared/ui/SegmentedControl";
   import SettingsGroup from "$shared/ui/SettingsGroup";
   import SettingsRow from "$shared/ui/SettingsRow";
+  import Switch from "$shared/ui/Switch";
   import PreferenceSelect from "../PreferenceSelect.svelte";
   import PreferenceSwitch from "../PreferenceSwitch.svelte";
 
@@ -62,7 +63,19 @@
 </SettingsGroup>
 
 <SettingsGroup title={m.tabs_group_opening()}
-  ><PreferenceSelect id="general.startup" preference="tabs.startup" /><PreferenceSelect
+  ><PreferenceSelect id="general.startup" preference="tabs.startup" /><SettingsRow
+    settingId="vault.keep-tabs"
+    title="Özel Alan sekmelerini koru"
+    description="Tarayıcı kapatılıp açıldığında Özel Alandaki açık sekmeler korunsun (sık kullanılanlar her zaman korunur)."
+  >
+    <Switch
+      label="Özel Alan sekmelerini koru"
+      labelHidden
+      checked={preferences.value("vault.keep-tabs") !== "false"}
+      disabled={preferences.saving()}
+      onchange={(value) => void preferences.set("vault.keep-tabs", String(value))}
+    />
+  </SettingsRow><PreferenceSelect
     id="tabs.new-position"
     preference="tabs.new-position"
   /><PreferenceSelect

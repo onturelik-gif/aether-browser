@@ -108,6 +108,16 @@ impl Shell {
             .map(|sp| sp.id)
             .collect();
         if !vault_spaces.is_empty() {
+            let keep_vault_tabs = self.store.app_setting("vault.keep-tabs").as_deref() != Some("false");
+            if !keep_vault_tabs {
+                state.items.retain(|item| match item.placement {
+                    Placement::Space {
+                        space,
+                        section: SpaceSection::Today,
+                    } => !vault_spaces.contains(&space),
+                    _ => true,
+                });
+            }
             if state
                 .active_space
                 .is_some_and(|sp| vault_spaces.contains(&sp))

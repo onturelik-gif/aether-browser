@@ -56,6 +56,7 @@ pub const KEYS: &[&str] = &[
     "vault.profile-id",
     "vault.pin-hash",
     "vault.return-profile-id",
+    "vault.keep-tabs",
     "notice.seen-version",
     "notice.security-dismissed",
     "ui.theme",
@@ -291,6 +292,7 @@ pub fn value_allowed(key: &str, value: &str) -> bool {
         "vault.pin-hash" => {
             value.is_empty() || (value.len() == 64 && value.bytes().all(|b| b.is_ascii_hexdigit()))
         }
+        "vault.keep-tabs" => matches!(value, "true" | "false"),
         // Native writes `pending` on a fresh install; chrome only ever
         // finishes it, or asks for it again to replay.
         "onboarding" => matches!(value, "pending" | "done"),
