@@ -1529,11 +1529,16 @@ impl EngineHost {
                     );
                     return wry::NewWindowResponse::Deny;
                 }
-                if url == "https://aether-ctx.invalid/screenshot"
+                if url.starts_with("https://aether-ctx.invalid/screenshot")
                     || features
                         .size
                         .is_some_and(|s| (s.width - 914.0).abs() < 2.0 && (s.height - 614.0).abs() < 2.0)
                 {
+                    #[cfg(target_os = "windows")]
+                    super::page_open::windows_screenshot::start_screenshot_overlay(
+                        features.opener.webview.clone(),
+                    );
+                    #[cfg(not(target_os = "windows"))]
                     permit.emit(
                         &popup_sink,
                         EngineEvent::NewWindowRequested {
@@ -1543,7 +1548,7 @@ impl EngineHost {
                     );
                     return wry::NewWindowResponse::Deny;
                 }
-                if url == "https://aether-ctx.invalid/inspect"
+                if url.starts_with("https://aether-ctx.invalid/inspect")
                     || features
                         .size
                         .is_some_and(|s| (s.width - 915.0).abs() < 2.0 && (s.height - 615.0).abs() < 2.0)
