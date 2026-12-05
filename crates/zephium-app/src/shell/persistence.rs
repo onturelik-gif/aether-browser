@@ -109,10 +109,10 @@ impl Shell {
             .collect();
         if !vault_spaces.is_empty() {
             state.items.retain(|item| match item.placement {
-                Placement::Space { space, .. } => !vault_spaces.contains(&space),
-                Placement::Favorites { profile, .. } | Placement::Mini { profile, .. } => {
-                    !is_vault(profile)
+                Placement::Space { space, .. } | Placement::Favorites { space } => {
+                    !vault_spaces.contains(&space)
                 }
+                Placement::Mini { .. } => false,
             });
             state
                 .recently_closed
