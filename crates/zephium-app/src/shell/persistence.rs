@@ -108,15 +108,6 @@ impl Shell {
             .map(|sp| sp.id)
             .collect();
         if !vault_spaces.is_empty() {
-            state.items.retain(|item| match item.placement {
-                Placement::Space { space, .. } | Placement::Favorites { space } => {
-                    !vault_spaces.contains(&space)
-                }
-                Placement::Mini { .. } => false,
-            });
-            state
-                .recently_closed
-                .retain(|closed| !is_vault(closed.profile));
             if state
                 .active_space
                 .is_some_and(|sp| vault_spaces.contains(&sp))
