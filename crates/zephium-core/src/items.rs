@@ -438,14 +438,16 @@ impl Items {
         let Some(item) = self.items.get(&id) else {
             return Vec::new();
         };
-        match item.parent {
+        let old_parent = item.parent;
+        let old_placement = item.placement;
+        match old_parent {
             Some(parent) => {
                 if let Some(list) = self.children.get_mut(&parent) {
                     list.retain(|x| *x != id);
                 }
             }
             None => {
-                if let Some(list) = self.roots.get_mut(&item.placement) {
+                if let Some(list) = self.roots.get_mut(&old_placement) {
                     list.retain(|x| *x != id);
                 }
             }
@@ -460,6 +462,20 @@ impl Items {
                 if removed.tab().is_some_and(TabState::has_view) {
                     effects.push(Effect::Close { id: next });
                 }
+            }
+        }
+        if let Some(folder) = old_parent {
+            if self.children.get(&folder).is_some_and(Vec::is_empty)
+                && self
+                    .items
+                    .get(&folder)
+                    .is_some_and(|f| matches!(f.kind, ItemKind::Folder { .. }))
+            {
+                if let Some(roots) = self.roots.get_mut(&old_placement) {
+                    roots.retain(|entry| *entry != folder);
+                }
+                self.children.remove(&folder);
+                self.items.remove(&folder);
             }
         }
         effects

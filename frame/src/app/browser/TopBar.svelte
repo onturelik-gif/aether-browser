@@ -1032,11 +1032,11 @@
           <button
             type="button"
             class={`topbar-group-chip aether-tint-${colorIdx}`}
-            data-group-id={unit.key}
-            data-group-drop-target={tabDropIntoGroup === unit.key ? "true" : undefined}
+            data-group-id={unit.node.id}
+            data-group-drop-target={tabDropIntoGroup === unit.node.id ? "true" : undefined}
             data-collapsed={collapsed || undefined}
             title={collapsed ? "Grubu aç · Sürükleyerek taşı · Sağ tık: Menü" : "Grubu daralt · Sürükleyerek taşı · Sağ tık: Menü"}
-            onpointerdown={(e) => handleGroupPointerDown(e, unit.key)}
+            onpointerdown={(e) => handleGroupPointerDown(e, unit.node.id)}
             onpointermove={handleGroupPointerMove}
             onpointerup={handleGroupPointerUp}
             onpointercancel={handleGroupPointerCancel}

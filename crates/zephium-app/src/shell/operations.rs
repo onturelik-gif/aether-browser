@@ -1134,9 +1134,10 @@ impl Shell {
             let Some((tab_part, folder_part)) = arg.split_once(',') else {
                 return operation_result(OperationOutcome::Rejected, OperationReason::InvalidInput);
             };
-            let (Some(tab_id), Some(folder_id)) =
-                (ItemId::parse(tab_part.trim()), ItemId::parse(folder_part.trim()))
-            else {
+            let (Some(tab_id), Some(folder_id)) = (
+                ItemId::parse(tab_part.trim()),
+                ItemId::parse(folder_part.trim().strip_prefix("folder:").unwrap_or(folder_part.trim())),
+            ) else {
                 return operation_result(OperationOutcome::Rejected, OperationReason::InvalidInput);
             };
             let Some((profile, space)) = self.windows.focused().map(|w| (w.profile, w.space)) else {
@@ -1157,7 +1158,9 @@ impl Shell {
             let Some((folder_part, before_part)) = arg.split_once(',') else {
                 return operation_result(OperationOutcome::Rejected, OperationReason::InvalidInput);
             };
-            let Some(folder_id) = ItemId::parse(folder_part.trim()) else {
+            let Some(folder_id) =
+                ItemId::parse(folder_part.trim().strip_prefix("folder:").unwrap_or(folder_part.trim()))
+            else {
                 return operation_result(OperationOutcome::Rejected, OperationReason::InvalidInput);
             };
             let before_id = if before_part.trim().is_empty() {
@@ -1181,7 +1184,8 @@ impl Shell {
             return mutation_result(self.commit(Vec::new()));
         }
         if let Some(arg) = id.strip_prefix("tab.groupClose=") {
-            let Some(folder_id) = ItemId::parse(arg.trim()) else {
+            let raw = arg.trim().strip_prefix("folder:").unwrap_or(arg.trim());
+            let Some(folder_id) = ItemId::parse(raw) else {
                 return operation_result(OperationOutcome::Rejected, OperationReason::InvalidInput);
             };
             let Some((profile, space)) = self.windows.focused().map(|w| (w.profile, w.space)) else {
