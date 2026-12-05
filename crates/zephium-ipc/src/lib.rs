@@ -634,7 +634,13 @@ pub enum SidebarSectionView {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum SidebarNodeKindView {
-    Folder { name: String },
+    Folder {
+        name: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        color: Option<u8>,
+        #[serde(default)]
+        collapsed: bool,
+    },
     Tab { tab_id: String },
 }
 

@@ -246,9 +246,16 @@ impl TabState {
     }
 }
 
+/// Maximum palette index (0..=7) for a persisted tab group / folder color.
+pub const MAX_FOLDER_COLOR: u8 = 7;
+
 #[derive(Clone, Debug)]
 pub enum ItemKind {
-    Folder { name: String },
+    Folder {
+        name: String,
+        color: Option<u8>,
+        collapsed: bool,
+    },
     Tab(TabState),
 }
 

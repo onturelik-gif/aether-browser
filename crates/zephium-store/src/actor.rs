@@ -1840,7 +1840,10 @@ fn admissible_session(session: &SessionState) -> bool {
             .iter()
             .all(|space| space.name.len() <= MAX_NAME_BYTES)
         && session.items.iter().all(|item| match &item.kind {
-            PersistedKind::Folder { name } => name.len() <= MAX_NAME_BYTES,
+            PersistedKind::Folder { name, color, .. } => {
+                name.len() <= MAX_NAME_BYTES
+                    && color.is_none_or(|c| c <= zephium_core::item::MAX_FOLDER_COLOR)
+            }
             PersistedKind::Tab {
                 url, title, zoom, ..
             } => {

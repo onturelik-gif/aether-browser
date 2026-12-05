@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { SidebarNodeView, SplitGroupView, TabView } from "$shared/ipc/bindings";
-import { sidebarDisplayUnits, sidebarTree } from "../lib/sidebar-model";
+import { collapsedSidebarUnits, sidebarDisplayUnits, sidebarTree } from "../lib/sidebar-model";
 
 function tab(id: string): TabView {
   return {
@@ -75,5 +75,30 @@ describe("authoritative sidebar model", () => {
     expect(
       sidebarDisplayUnits("today", tree.today, { members: ["a", "b"] }).map((unit) => unit.kind),
     ).toEqual(["tab"]);
+  });
+
+  it("projects persisted tab groups with color, collapsed state, and member order", () => {
+    const folderNode: SidebarNodeView = {
+      id: "g1",
+      parent_id: null,
+      section: "today",
+      kind: { type: "folder", name: "İş", color: 3, collapsed: true },
+    };
+    const tree = sidebarTree(
+      [folderNode, tabNode("a", "today", "g1"), tabNode("b", "today", "g1"), tabNode("c")],
+      [tab("a"), tab("b"), tab("c")],
+    );
+    const units = sidebarDisplayUnits("today", tree.today, null);
+    expect(units.map((u) => u.key)).toEqual(["folder:g1", "tab:a", "tab:b", "tab:c"]);
+    const group = units[0];
+    expect(group?.kind).toBe("folder");
+    if (group?.kind === "folder") {
+      expect(group.groupMeta?.persisted).toBe(true);
+      expect(group.groupMeta?.colorIndex).toBe(3);
+      expect(group.groupMeta?.count).toBe(2);
+      expect(group.groupMeta?.collapsed).toBe(true);
+    }
+    const hidden = collapsedSidebarUnits(units, new Set(), "a");
+    expect([...hidden]).toEqual(["tab:a", "tab:b"]);
   });
 });

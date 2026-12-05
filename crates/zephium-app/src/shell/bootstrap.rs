@@ -340,7 +340,7 @@ impl Shell {
         // When the user chooses "Start with a new tab" (not "Continue where I left off"),
         // clear old non-pinned Today tabs on startup so previous session tabs don't pile up.
         if self.tab_preferences.start_with_new_tab && self.pending_external.is_empty() {
-            for old in self.today_tabs(space) {
+            for old in self.regular_tabs(space) {
                 self.close_in_any_space(old);
             }
             active_item = None;
@@ -361,7 +361,7 @@ impl Shell {
         let restored = if start_fresh {
             None
         } else {
-            active_item.or_else(|| self.today_tabs(space).first().copied())
+            active_item.or_else(|| self.regular_tabs(space).first().copied())
         };
         match restored {
             Some(item) => fx.extend(self.focus_tab(item)),
@@ -374,7 +374,7 @@ impl Shell {
                 if let Some((_, effects)) = opened {
                     fx.extend(effects);
                 } else if let Some(item) =
-                    active_item.or_else(|| self.today_tabs(space).first().copied())
+                    active_item.or_else(|| self.regular_tabs(space).first().copied())
                 {
                     fx.extend(self.focus_tab(item));
                 }

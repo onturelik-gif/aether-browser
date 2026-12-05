@@ -106,6 +106,10 @@ enum BoundedPlacement {
 enum BoundedKind {
     Folder {
         name: String,
+        #[serde(default)]
+        color: Option<u8>,
+        #[serde(default)]
+        collapsed: bool,
     },
     Tab {
         url: String,
@@ -143,7 +147,10 @@ where
 {
     bounded_json::deserialize_bounded_vec(deserializer, MAX_SESSION_ITEMS, |item| {
         match &item.kind {
-            BoundedKind::Folder { name } => name.len() <= MAX_NAME_BYTES,
+            BoundedKind::Folder { name, color, .. } => {
+                name.len() <= MAX_NAME_BYTES
+                    && color.is_none_or(|c| c <= zephium_core::item::MAX_FOLDER_COLOR)
+            }
             BoundedKind::Tab {
                 url, title, zoom, ..
             } => {
@@ -225,7 +232,15 @@ impl BoundedSessionState {
                 parent: item.parent,
                 placement,
                 kind: match item.kind {
-                    BoundedKind::Folder { name } => PersistedKind::Folder { name },
+                    BoundedKind::Folder {
+                        name,
+                        color,
+                        collapsed,
+                    } => PersistedKind::Folder {
+                        name,
+                        color,
+                        collapsed,
+                    },
                     BoundedKind::Tab {
                         url,
                         title,

@@ -64,10 +64,18 @@ pub struct PersistedItem {
     pub kind: PersistedKind,
 }
 
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum PersistedKind {
     Folder {
         name: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        color: Option<u8>,
+        #[serde(default, skip_serializing_if = "is_false")]
+        collapsed: bool,
     },
     Tab {
         url: String,
@@ -207,7 +215,15 @@ fn collect(items: &Items, placement: Placement, out: &mut Vec<PersistedItem>) {
             return;
         };
         let kind = match &item.kind {
-            ItemKind::Folder { name } => PersistedKind::Folder { name: name.clone() },
+            ItemKind::Folder {
+                name,
+                color,
+                collapsed,
+            } => PersistedKind::Folder {
+                name: name.clone(),
+                color: color.filter(|c| *c <= crate::item::MAX_FOLDER_COLOR),
+                collapsed: *collapsed,
+            },
             ItemKind::Tab(tab) => match tab.content {
                 // The document a source tab shows lives in memory only.
                 TabContent::BrowserOwned(BrowserOwnedTab::Source) => return,
@@ -306,8 +322,14 @@ pub fn restore(state: SessionState) -> Restored {
             continue;
         }
         let kind = match i.kind {
-            PersistedKind::Folder { name } => ItemKind::Folder {
+            PersistedKind::Folder {
+                name,
+                color,
+                collapsed,
+            } => ItemKind::Folder {
                 name: bounded_name(&name, "Folder"),
+                color: color.filter(|c| *c <= crate::item::MAX_FOLDER_COLOR),
+                collapsed,
             },
             PersistedKind::Tab {
                 url,

@@ -167,6 +167,17 @@ function tabMenuContext(id: string, mediaOnly = false): TabMenuContext {
     .filter((node) => node.section === "today" && node.parent_id === null)
     .map(tabOf)
     .filter((candidate) => candidate !== null);
+  const tabNode = state.nodes.find((node) => tabOf(node) === id);
+  const inGroup = Boolean(tabNode?.parent_id && tabNode.section === "today");
+  const groups = state.nodes
+    .filter(
+      (node): node is ItemsState["nodes"][number] & { kind: { type: "folder"; name: string } } =>
+        node.section === "today" &&
+        node.parent_id === null &&
+        node.kind.type === "folder" &&
+        node.id !== tabNode?.parent_id,
+    )
+    .map((node) => ({ id: node.id, name: node.kind.name }));
   const at = open.indexOf(id);
   return {
     page: (tab?.content ?? "web") === "web" && (tab?.url ?? null) !== null,
@@ -177,6 +188,8 @@ function tabMenuContext(id: string, mediaOnly = false): TabMenuContext {
     muted: tab?.audio?.muted ?? false,
     capture: tab?.capture?.navigation_id ?? null,
     media_only: mediaOnly,
+    in_group: inGroup,
+    groups,
   };
 }
 

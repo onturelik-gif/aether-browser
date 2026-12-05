@@ -108,16 +108,20 @@ impl Shell {
             .map(|sp| sp.id)
             .collect();
         if !vault_spaces.is_empty() {
-            let keep_vault_tabs = self.store.app_setting("vault.keep-tabs").as_deref() != Some("false");
-            if !keep_vault_tabs {
-                state.items.retain(|item| match item.placement {
-                    Placement::Space {
-                        space,
-                        section: SpaceSection::Today,
-                    } => !vault_spaces.contains(&space),
-                    _ => true,
-                });
-            }
+            // Private/Vault open tabs and tab groups are never persisted across restarts.
+            state.items.retain(|item| match item.placement {
+                Placement::Space {
+                    space,
+                    section: SpaceSection::Today,
+                } => !vault_spaces.contains(&space),
+                _ => true,
+            });
+            let retained_ids: std::collections::HashSet<ItemId> =
+                state.items.iter().map(|item| item.id).collect();
+            state.active_item = state.active_item.filter(|id| retained_ids.contains(id));
+            state.splits = state
+                .splits
+                .filter(|tree| tree.tabs().iter().all(|id| retained_ids.contains(id)));
             if state
                 .active_space
                 .is_some_and(|sp| vault_spaces.contains(&sp))

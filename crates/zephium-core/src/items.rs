@@ -316,6 +316,227 @@ impl Items {
         true
     }
 
+    /// Creates a new root folder/tab group at `placement`, optionally before
+    /// an existing root item `before`.
+    pub fn insert_folder_at(
+        &mut self,
+        id: ItemId,
+        placement: Placement,
+        name: String,
+        color: Option<u8>,
+        collapsed: bool,
+        before: Option<ItemId>,
+    ) -> bool {
+        let color = color.filter(|c| *c <= crate::item::MAX_FOLDER_COLOR);
+        if !self.insert(Item {
+            id,
+            parent: None,
+            placement,
+            kind: ItemKind::Folder {
+                name,
+                color,
+                collapsed,
+            },
+        }) {
+            return false;
+        }
+        if let Some(target_before) = before {
+            let _ = self.move_folder_to_root(id, placement, Some(target_before));
+        }
+        true
+    }
+
+    pub fn rename_folder(&mut self, id: ItemId, name: String) -> bool {
+        let Some(ItemKind::Folder {
+            name: current_name, ..
+        }) = self.items.get_mut(&id).map(|item| &mut item.kind)
+        else {
+            return false;
+        };
+        if *current_name == name {
+            return false;
+        }
+        *current_name = name;
+        true
+    }
+
+    pub fn set_folder_color(&mut self, id: ItemId, color: Option<u8>) -> bool {
+        let color = color.filter(|c| *c <= crate::item::MAX_FOLDER_COLOR);
+        let Some(ItemKind::Folder {
+            color: current_color,
+            ..
+        }) = self.items.get_mut(&id).map(|item| &mut item.kind)
+        else {
+            return false;
+        };
+        if *current_color == color {
+            return false;
+        }
+        *current_color = color;
+        true
+    }
+
+    pub fn set_folder_collapsed(&mut self, id: ItemId, collapsed: bool) -> bool {
+        let Some(ItemKind::Folder {
+            collapsed: current_collapsed,
+            ..
+        }) = self.items.get_mut(&id).map(|item| &mut item.kind)
+        else {
+            return false;
+        };
+        if *current_collapsed == collapsed {
+            return false;
+        }
+        *current_collapsed = collapsed;
+        true
+    }
+
+    /// Reorders an existing root folder/tab group among root items of `placement`.
+    pub fn move_folder_to_root(
+        &mut self,
+        id: ItemId,
+        placement: Placement,
+        before: Option<ItemId>,
+    ) -> bool {
+        let Some(item) = self
+            .items
+            .get(&id)
+            .filter(|item| matches!(item.kind, ItemKind::Folder { .. }) && item.parent.is_none())
+        else {
+            return false;
+        };
+        if item.placement != placement {
+            return false;
+        }
+        if before == Some(id) {
+            return true;
+        }
+        if before.is_some_and(|target| {
+            self.items
+                .get(&target)
+                .is_none_or(|entry| entry.parent.is_some() || entry.placement != placement)
+        }) {
+            return false;
+        }
+        let target = self.roots.entry(placement).or_default();
+        target.retain(|entry| *entry != id);
+        let index = before
+            .and_then(|before| target.iter().position(|entry| *entry == before))
+            .unwrap_or(target.len());
+        target.insert(index, id);
+        true
+    }
+
+    /// Moves an existing tab into `folder` (in the same space/placement), optionally
+    /// before an existing sibling `before` inside `folder`. Auto-removes the tab's
+    /// previous folder if it becomes empty.
+    pub fn move_tab_to_folder(
+        &mut self,
+        id: ItemId,
+        folder: ItemId,
+        before: Option<ItemId>,
+    ) -> bool {
+        let Some(folder_placement) = self
+            .items
+            .get(&folder)
+            .filter(|item| matches!(item.kind, ItemKind::Folder { .. }))
+            .map(|item| item.placement)
+        else {
+            return false;
+        };
+        let Some(item) = self.items.get(&id).filter(|item| item.tab().is_some()) else {
+            return false;
+        };
+        if before == Some(id) {
+            return item.parent == Some(folder);
+        }
+        if before.is_some_and(|target| {
+            self.items
+                .get(&target)
+                .is_none_or(|entry| entry.parent != Some(folder))
+        }) {
+            return false;
+        }
+        let old_parent = item.parent;
+        let old_placement = item.placement;
+        let siblings = match old_parent {
+            Some(parent) => self.children.get_mut(&parent),
+            None => self.roots.get_mut(&old_placement),
+        };
+        if let Some(siblings) = siblings {
+            siblings.retain(|entry| *entry != id);
+        }
+        let target = self.children.entry(folder).or_default();
+        let index = before
+            .and_then(|before| target.iter().position(|entry| *entry == before))
+            .unwrap_or(target.len());
+        target.insert(index, id);
+        if let Some(item) = self.items.get_mut(&id) {
+            item.parent = Some(folder);
+            item.placement = folder_placement;
+        }
+        if let Some(old_folder) = old_parent {
+            if old_folder != folder {
+                self.prune_empty_folder(old_folder);
+            }
+        }
+        true
+    }
+
+    /// Removes a tab from its parent folder back to root right after the folder,
+    /// removing the folder if it becomes empty.
+    pub fn ungroup_tab(&mut self, id: ItemId) -> bool {
+        let Some(item) = self.items.get(&id).filter(|item| item.tab().is_some()) else {
+            return false;
+        };
+        let Some(folder) = item.parent else {
+            return false;
+        };
+        let placement = item.placement;
+        let next = self
+            .roots(placement)
+            .iter()
+            .position(|entry| *entry == folder)
+            .and_then(|idx| self.roots(placement).get(idx + 1))
+            .copied();
+        if !self.move_tab_to_root(id, placement, next) {
+            return false;
+        }
+        self.prune_empty_folder(folder);
+        true
+    }
+
+    /// Removes `folder` if it is a folder and currently has no children.
+    pub fn prune_empty_folder(&mut self, folder: ItemId) -> bool {
+        let Some(item) = self
+            .items
+            .get(&folder)
+            .filter(|item| matches!(item.kind, ItemKind::Folder { .. }))
+        else {
+            return false;
+        };
+        if self.children.get(&folder).is_some_and(|list| !list.is_empty()) {
+            return false;
+        }
+        let parent = item.parent;
+        let placement = item.placement;
+        match parent {
+            Some(p) => {
+                if let Some(list) = self.children.get_mut(&p) {
+                    list.retain(|entry| *entry != folder);
+                }
+            }
+            None => {
+                if let Some(roots) = self.roots.get_mut(&placement) {
+                    roots.retain(|entry| *entry != folder);
+                }
+            }
+        }
+        self.children.remove(&folder);
+        self.items.remove(&folder);
+        true
+    }
+
     pub fn remove(&mut self, id: ItemId) -> Vec<Effect> {
         let Some(item) = self.items.get(&id) else {
             return Vec::new();
@@ -958,7 +1179,7 @@ mod tests {
             id: fid,
             parent: None,
             placement: today(),
-            kind: ItemKind::Folder { name: "F".into() },
+            kind: ItemKind::Folder { name: "F".into(), color: None, collapsed: false },
         }));
         fid
     }
@@ -1020,7 +1241,7 @@ mod tests {
             placement: Placement::Favorites {
                 space: target_space,
             },
-            kind: ItemKind::Folder { name: "F".into() },
+            kind: ItemKind::Folder { name: "F".into(), color: None, collapsed: false },
         }));
         assert!(items.insert_tab(
             structurally_foreign_child,
@@ -1083,7 +1304,7 @@ mod tests {
                 id: child,
                 parent: Some(parent),
                 placement: today(),
-                kind: ItemKind::Folder { name: "F".into() },
+                kind: ItemKind::Folder { name: "F".into(), color: None, collapsed: false },
             }));
             parent = child;
         }
@@ -1445,7 +1666,7 @@ mod tests {
                             id: id(n),
                             parent: None,
                             placement: today(),
-                            kind: ItemKind::Folder { name: "F".into() },
+                            kind: ItemKind::Folder { name: "F".into(), color: None, collapsed: false },
                         };
                         if items.insert(item) {
                             ids.push(id(n));

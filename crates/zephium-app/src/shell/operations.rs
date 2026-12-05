@@ -157,10 +157,18 @@ impl Shell {
         if before.is_some_and(|before| !self.item_in_focused_scope(before)) {
             return operation_result(OperationOutcome::Rejected, OperationReason::InvalidScope);
         }
+        let old_parent = self.items.get(id).and_then(|item| item.parent);
         if !self.items.move_tab_to_root(id, placement, before) {
             return operation_result(OperationOutcome::Rejected, OperationReason::InvalidInput);
         }
-        mutation_result(self.commit(Vec::new()))
+        if let Some(folder) = old_parent {
+            self.items.prune_empty_folder(folder);
+        }
+        let native = self.commit(Vec::new());
+        if old_parent.is_some() {
+            self.persist();
+        }
+        mutation_result(native)
     }
 
     pub(super) fn operation_tab_action(
@@ -219,10 +227,31 @@ impl Shell {
             space,
             section: SpaceSection::Today,
         };
-        let roots = self.items.roots(today);
-        if let Some(at) = roots.iter().position(|root| *root == id) {
-            let before = roots[at + 1..].iter().copied().find(|root| *root != copy);
-            self.items.move_tab_to_root(copy, today, before);
+        if let Some(source_folder) = self
+            .items
+            .get(id)
+            .filter(|item| item.placement == today)
+            .and_then(|item| item.parent)
+        {
+            let before = {
+                let siblings = self.items.children(source_folder);
+                siblings
+                    .iter()
+                    .position(|entry| *entry == id)
+                    .and_then(|at| {
+                        siblings[at + 1..]
+                            .iter()
+                            .copied()
+                            .find(|entry| *entry != copy)
+                    })
+            };
+            self.items.move_tab_to_folder(copy, source_folder, before);
+        } else {
+            let roots = self.items.roots(today);
+            if let Some(at) = roots.iter().position(|root| *root == id) {
+                let before = roots[at + 1..].iter().copied().find(|root| *root != copy);
+                self.items.move_tab_to_root(copy, today, before);
+            }
         }
         effects.extend(self.items.navigate(copy, &url));
         Ok((copy, self.commit(effects)))
@@ -1129,6 +1158,400 @@ impl Shell {
             }
             let fx = keep_id.map_or_else(Vec::new, |target| self.focus_tab(target));
             return mutation_result(self.commit(fx));
+        }
+        if let Some(arg) = id.strip_prefix("tab.groupNew=") {
+            let mut parts = arg.splitn(3, '|');
+            let Some(tab_id) = parts.next().and_then(|raw| ItemId::parse(raw.trim())) else {
+                return operation_result(OperationOutcome::Rejected, OperationReason::InvalidInput);
+            };
+            let requested_name = parts
+                .next()
+                .map(|raw| raw.trim())
+                .filter(|raw| !raw.is_empty());
+            let requested_color = parts
+                .next()
+                .and_then(|raw| raw.trim().parse::<u8>().ok())
+                .filter(|c| *c <= zephium_core::item::MAX_FOLDER_COLOR);
+            let Some((profile, space)) = self.windows.focused().map(|w| (w.profile, w.space))
+            else {
+                return operation_result(
+                    OperationOutcome::Rejected,
+                    OperationReason::NoFocusedWindow,
+                );
+            };
+            if !self.item_in_scope(tab_id, profile, space) {
+                return operation_result(OperationOutcome::Rejected, OperationReason::InvalidScope);
+            }
+            let today = Placement::Space {
+                space,
+                section: SpaceSection::Today,
+            };
+            let Some(tab_item) = self.items.get(tab_id).filter(|item| item.tab().is_some()) else {
+                return operation_result(OperationOutcome::Rejected, OperationReason::InvalidScope);
+            };
+            let placement = match tab_item.placement {
+                Placement::Space {
+                    space: s,
+                    section: SpaceSection::Today,
+                } if s == space => today,
+                _ => today,
+            };
+            let before_root = if tab_item.parent.is_none() && tab_item.placement == placement {
+                Some(tab_id)
+            } else {
+                None
+            };
+            let existing_groups = self
+                .items
+                .roots(placement)
+                .iter()
+                .filter(|root| {
+                    self.items.get(**root).is_some_and(|item| {
+                        matches!(item.kind, zephium_core::item::ItemKind::Folder { .. })
+                    })
+                })
+                .count();
+            let folder_name = requested_name
+                .map(|s| s.chars().take(64).collect::<String>())
+                .unwrap_or_else(|| format!("Grup {}", existing_groups + 1));
+            let color = requested_color.or_else(|| {
+                Some(
+                    (existing_groups as u8)
+                        % (zephium_core::item::MAX_FOLDER_COLOR + 1),
+                )
+            });
+            let folder_id = ItemId::generate();
+            if !self.items.insert_folder_at(
+                folder_id,
+                placement,
+                folder_name,
+                color,
+                false,
+                before_root,
+            ) {
+                return operation_result(
+                    OperationOutcome::Rejected,
+                    OperationReason::ItemLimitReached,
+                );
+            }
+            if !self.items.move_tab_to_folder(tab_id, folder_id, None) {
+                let _ = self.items.remove(folder_id);
+                return operation_result(OperationOutcome::Rejected, OperationReason::InvalidScope);
+            }
+            let native = self.commit(Vec::new());
+            self.persist();
+            return mutation_result(native);
+        }
+        if let Some(arg) = id.strip_prefix("tab.groupAdd=") {
+            let mut parts = arg.splitn(3, '|');
+            let Some(tab_id) = parts.next().and_then(|raw| ItemId::parse(raw.trim())) else {
+                return operation_result(OperationOutcome::Rejected, OperationReason::InvalidInput);
+            };
+            let Some(folder_raw) = parts.next() else {
+                return operation_result(OperationOutcome::Rejected, OperationReason::InvalidInput);
+            };
+            let folder_trimmed = folder_raw.trim();
+            let folder_trimmed = folder_trimmed
+                .strip_prefix("folder:")
+                .unwrap_or(folder_trimmed);
+            let Some(folder_id) = ItemId::parse(folder_trimmed) else {
+                return operation_result(OperationOutcome::Rejected, OperationReason::InvalidInput);
+            };
+            let before_id = parts
+                .next()
+                .map(str::trim)
+                .filter(|raw| !raw.is_empty())
+                .and_then(ItemId::parse);
+            let Some((profile, space)) = self.windows.focused().map(|w| (w.profile, w.space))
+            else {
+                return operation_result(
+                    OperationOutcome::Rejected,
+                    OperationReason::NoFocusedWindow,
+                );
+            };
+            if !self.item_in_scope(tab_id, profile, space)
+                || !self.folder_in_scope(folder_id, profile, space)
+                || before_id.is_some_and(|b| !self.item_in_scope(b, profile, space))
+            {
+                return operation_result(OperationOutcome::Rejected, OperationReason::InvalidScope);
+            }
+            if !self.items.move_tab_to_folder(tab_id, folder_id, before_id) {
+                return operation_result(OperationOutcome::Rejected, OperationReason::InvalidInput);
+            }
+            let native = self.commit(Vec::new());
+            self.persist();
+            return mutation_result(native);
+        }
+        if let Some(arg) = id.strip_prefix("tab.ungroup=") {
+            let Some(tab_id) = ItemId::parse(arg.trim()) else {
+                return operation_result(OperationOutcome::Rejected, OperationReason::InvalidInput);
+            };
+            let Some((profile, space)) = self.windows.focused().map(|w| (w.profile, w.space))
+            else {
+                return operation_result(
+                    OperationOutcome::Rejected,
+                    OperationReason::NoFocusedWindow,
+                );
+            };
+            if !self.item_in_scope(tab_id, profile, space) {
+                return operation_result(OperationOutcome::Rejected, OperationReason::InvalidScope);
+            }
+            if !self.items.ungroup_tab(tab_id) {
+                return operation_result(OperationOutcome::NoOp, OperationReason::StateUnchanged);
+            }
+            let native = self.commit(Vec::new());
+            self.persist();
+            return mutation_result(native);
+        }
+        if let Some(arg) = id.strip_prefix("group.rename=") {
+            let Some((folder_raw, new_name)) = arg.split_once('|') else {
+                return operation_result(OperationOutcome::Rejected, OperationReason::InvalidInput);
+            };
+            let folder_trimmed = folder_raw.trim();
+            let folder_trimmed = folder_trimmed
+                .strip_prefix("folder:")
+                .unwrap_or(folder_trimmed);
+            let Some(folder_id) = ItemId::parse(folder_trimmed) else {
+                return operation_result(OperationOutcome::Rejected, OperationReason::InvalidInput);
+            };
+            let Some((profile, space)) = self.windows.focused().map(|w| (w.profile, w.space))
+            else {
+                return operation_result(
+                    OperationOutcome::Rejected,
+                    OperationReason::NoFocusedWindow,
+                );
+            };
+            if !self.folder_in_scope(folder_id, profile, space) {
+                return operation_result(OperationOutcome::Rejected, OperationReason::InvalidScope);
+            }
+            let cleaned: String = new_name.trim().chars().take(64).collect();
+            if cleaned.is_empty() {
+                return operation_result(OperationOutcome::Rejected, OperationReason::InvalidInput);
+            }
+            if !self.items.rename_folder(folder_id, cleaned) {
+                return operation_result(OperationOutcome::NoOp, OperationReason::StateUnchanged);
+            }
+            let native = self.commit(Vec::new());
+            self.persist();
+            return mutation_result(native);
+        }
+        if let Some(arg) = id.strip_prefix("group.color=") {
+            let Some((folder_raw, color_raw)) = arg.split_once('|') else {
+                return operation_result(OperationOutcome::Rejected, OperationReason::InvalidInput);
+            };
+            let folder_trimmed = folder_raw.trim();
+            let folder_trimmed = folder_trimmed
+                .strip_prefix("folder:")
+                .unwrap_or(folder_trimmed);
+            let Some(folder_id) = ItemId::parse(folder_trimmed) else {
+                return operation_result(OperationOutcome::Rejected, OperationReason::InvalidInput);
+            };
+            let Ok(color_idx) = color_raw.trim().parse::<u8>() else {
+                return operation_result(OperationOutcome::Rejected, OperationReason::InvalidInput);
+            };
+            if color_idx > zephium_core::item::MAX_FOLDER_COLOR {
+                return operation_result(OperationOutcome::Rejected, OperationReason::InvalidInput);
+            }
+            let Some((profile, space)) = self.windows.focused().map(|w| (w.profile, w.space))
+            else {
+                return operation_result(
+                    OperationOutcome::Rejected,
+                    OperationReason::NoFocusedWindow,
+                );
+            };
+            if !self.folder_in_scope(folder_id, profile, space) {
+                return operation_result(OperationOutcome::Rejected, OperationReason::InvalidScope);
+            }
+            if !self.items.set_folder_color(folder_id, Some(color_idx)) {
+                return operation_result(OperationOutcome::NoOp, OperationReason::StateUnchanged);
+            }
+            let native = self.commit(Vec::new());
+            self.persist();
+            return mutation_result(native);
+        }
+        if let Some(arg) = id.strip_prefix("group.collapsed=") {
+            let Some((folder_raw, state_raw)) = arg.split_once('|') else {
+                return operation_result(OperationOutcome::Rejected, OperationReason::InvalidInput);
+            };
+            let folder_trimmed = folder_raw.trim();
+            let folder_trimmed = folder_trimmed
+                .strip_prefix("folder:")
+                .unwrap_or(folder_trimmed);
+            let Some(folder_id) = ItemId::parse(folder_trimmed) else {
+                return operation_result(OperationOutcome::Rejected, OperationReason::InvalidInput);
+            };
+            let collapsed = match state_raw.trim() {
+                "true" | "1" => true,
+                "false" | "0" => false,
+                _ => {
+                    return operation_result(
+                        OperationOutcome::Rejected,
+                        OperationReason::InvalidInput,
+                    );
+                }
+            };
+            let Some((profile, space)) = self.windows.focused().map(|w| (w.profile, w.space))
+            else {
+                return operation_result(
+                    OperationOutcome::Rejected,
+                    OperationReason::NoFocusedWindow,
+                );
+            };
+            if !self.folder_in_scope(folder_id, profile, space) {
+                return operation_result(OperationOutcome::Rejected, OperationReason::InvalidScope);
+            }
+            if !self.items.set_folder_collapsed(folder_id, collapsed) {
+                return operation_result(OperationOutcome::NoOp, OperationReason::StateUnchanged);
+            }
+            let native = self.commit(Vec::new());
+            self.persist();
+            return mutation_result(native);
+        }
+        if let Some(arg) = id.strip_prefix("group.toggle=") {
+            let folder_trimmed = arg.trim();
+            let folder_trimmed = folder_trimmed
+                .strip_prefix("folder:")
+                .unwrap_or(folder_trimmed);
+            let Some(folder_id) = ItemId::parse(folder_trimmed) else {
+                return operation_result(OperationOutcome::Rejected, OperationReason::InvalidInput);
+            };
+            let Some((profile, space)) = self.windows.focused().map(|w| (w.profile, w.space))
+            else {
+                return operation_result(
+                    OperationOutcome::Rejected,
+                    OperationReason::NoFocusedWindow,
+                );
+            };
+            if !self.folder_in_scope(folder_id, profile, space) {
+                return operation_result(OperationOutcome::Rejected, OperationReason::InvalidScope);
+            }
+            let Some(current) = self.items.get(folder_id).and_then(|item| match &item.kind {
+                zephium_core::item::ItemKind::Folder { collapsed, .. } => Some(*collapsed),
+                _ => None,
+            }) else {
+                return operation_result(OperationOutcome::Rejected, OperationReason::InvalidScope);
+            };
+            let _ = self.items.set_folder_collapsed(folder_id, !current);
+            let native = self.commit(Vec::new());
+            self.persist();
+            return mutation_result(native);
+        }
+        if let Some(arg) = id.strip_prefix("group.move=") {
+            let Some((folder_raw, before_raw)) = arg.split_once('|') else {
+                return operation_result(OperationOutcome::Rejected, OperationReason::InvalidInput);
+            };
+            let folder_trimmed = folder_raw.trim();
+            let folder_trimmed = folder_trimmed
+                .strip_prefix("folder:")
+                .unwrap_or(folder_trimmed);
+            let Some(folder_id) = ItemId::parse(folder_trimmed) else {
+                return operation_result(OperationOutcome::Rejected, OperationReason::InvalidInput);
+            };
+            let before_trimmed = before_raw.trim();
+            let before_trimmed = before_trimmed
+                .strip_prefix("folder:")
+                .unwrap_or(before_trimmed);
+            let before_id = (!before_trimmed.is_empty())
+                .then(|| ItemId::parse(before_trimmed))
+                .flatten();
+            if !before_trimmed.is_empty() && before_id.is_none() {
+                return operation_result(OperationOutcome::Rejected, OperationReason::InvalidInput);
+            }
+            let Some((profile, space)) = self.windows.focused().map(|w| (w.profile, w.space))
+            else {
+                return operation_result(
+                    OperationOutcome::Rejected,
+                    OperationReason::NoFocusedWindow,
+                );
+            };
+            if !self.folder_in_scope(folder_id, profile, space)
+                || before_id.is_some_and(|b| !self.node_in_scope(b, profile, space))
+            {
+                return operation_result(OperationOutcome::Rejected, OperationReason::InvalidScope);
+            }
+            let Some(placement) = self.items.get(folder_id).map(|item| item.placement) else {
+                return operation_result(OperationOutcome::Rejected, OperationReason::InvalidScope);
+            };
+            if !self
+                .items
+                .move_folder_to_root(folder_id, placement, before_id)
+            {
+                return operation_result(OperationOutcome::Rejected, OperationReason::InvalidInput);
+            }
+            let native = self.commit(Vec::new());
+            self.persist();
+            return mutation_result(native);
+        }
+        if let Some(arg) = id.strip_prefix("group.ungroup=") {
+            let folder_trimmed = arg.trim();
+            let folder_trimmed = folder_trimmed
+                .strip_prefix("folder:")
+                .unwrap_or(folder_trimmed);
+            let Some(folder_id) = ItemId::parse(folder_trimmed) else {
+                return operation_result(OperationOutcome::Rejected, OperationReason::InvalidInput);
+            };
+            let Some((profile, space)) = self.windows.focused().map(|w| (w.profile, w.space))
+            else {
+                return operation_result(
+                    OperationOutcome::Rejected,
+                    OperationReason::NoFocusedWindow,
+                );
+            };
+            if !self.folder_in_scope(folder_id, profile, space) {
+                return operation_result(OperationOutcome::Rejected, OperationReason::InvalidScope);
+            }
+            let children: Vec<ItemId> = self.items.children(folder_id).to_vec();
+            if children.is_empty() {
+                if !self.items.prune_empty_folder(folder_id) {
+                    return operation_result(
+                        OperationOutcome::NoOp,
+                        OperationReason::StateUnchanged,
+                    );
+                }
+            } else {
+                let placement = self.items.get(folder_id).map(|item| item.placement);
+                let Some(placement) = placement else {
+                    return operation_result(
+                        OperationOutcome::Rejected,
+                        OperationReason::InvalidScope,
+                    );
+                };
+                for child in children {
+                    let _ = self.items.move_tab_to_root(child, placement, Some(folder_id));
+                }
+                self.items.prune_empty_folder(folder_id);
+            }
+            let native = self.commit(Vec::new());
+            self.persist();
+            return mutation_result(native);
+        }
+        if let Some(arg) = id.strip_prefix("group.close=") {
+            let folder_trimmed = arg.trim();
+            let folder_trimmed = folder_trimmed
+                .strip_prefix("folder:")
+                .unwrap_or(folder_trimmed);
+            let Some(folder_id) = ItemId::parse(folder_trimmed) else {
+                return operation_result(OperationOutcome::Rejected, OperationReason::InvalidInput);
+            };
+            let Some((profile, space)) = self.windows.focused().map(|w| (w.profile, w.space))
+            else {
+                return operation_result(
+                    OperationOutcome::Rejected,
+                    OperationReason::NoFocusedWindow,
+                );
+            };
+            if !self.folder_in_scope(folder_id, profile, space) {
+                return operation_result(OperationOutcome::Rejected, OperationReason::InvalidScope);
+            }
+            let children: Vec<ItemId> = self.items.children(folder_id).to_vec();
+            let mut native = NativeWork::default();
+            for child in children {
+                native.merge(self.close(child));
+            }
+            self.items.prune_empty_folder(folder_id);
+            native.merge(self.commit(Vec::new()));
+            self.persist();
+            return mutation_result(native);
         }
         if let Some(arg) = id.strip_prefix("tab.openBg=") {
             let Some((before_part, raw_url)) = arg.split_once('|') else {

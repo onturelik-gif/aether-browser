@@ -1408,6 +1408,8 @@ fn keyboard_selection_walks_the_sidebar_from_favorites_through_pinned_folders() 
                     pinned,
                     PersistedKind::Folder {
                         name: "Work".into(),
+                        color: None,
+                        collapsed: false,
                     },
                 ),
                 item(

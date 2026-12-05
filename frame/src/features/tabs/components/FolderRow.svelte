@@ -8,7 +8,19 @@
   import Icon from "$shared/ui/Icon";
   import FavIcon from "$shared/ui/FavIcon";
   import { favicons } from "$domain/favicons";
+  import { commands } from "$shared/ipc/bindings";
   import type { AutoGroupMeta } from "../lib/sidebar-model";
+
+  const GROUP_COLORS = [
+    "#5b9bd5",
+    "#8286c3",
+    "#58a8a2",
+    "#c9a050",
+    "#c97296",
+    "#5ca882",
+    "#d97a54",
+    "#8f9bb0",
+  ] as const;
 
   let {
     name,
@@ -45,10 +57,14 @@
   let inputEl: HTMLInputElement | undefined = $state();
 
   $effect(() => {
-    customName = readSavedName(motionKey ?? groupMeta?.host);
+    if (groupMeta?.persisted) {
+      customName = "";
+    } else {
+      customName = readSavedName(motionKey ?? groupMeta?.host);
+    }
   });
 
-  let displayName = $derived(customName.trim() || name);
+  let displayName = $derived(groupMeta?.persisted ? name : customName.trim() || name);
 
   let brand = $derived.by(() => {
     const host = groupMeta?.host ?? "";
@@ -81,12 +97,25 @@
     if (!editing || !groupMeta) return;
     const cleaned = draft.trim();
     editing = false;
+    if (groupMeta.persisted && groupMeta.folderId) {
+      if (cleaned && cleaned !== name) {
+        void commands.runCommand(`group.rename=${groupMeta.folderId}|${cleaned}`).catch(() => {});
+      }
+      return;
+    }
     const storageKey = motionKey ?? groupMeta.host;
     customName = cleaned === name ? "" : cleaned;
     try {
       if (customName) localStorage.setItem(STORAGE_PREFIX + storageKey, customName);
       else localStorage.removeItem(STORAGE_PREFIX + storageKey);
     } catch {}
+  }
+
+  function cycleColor(event: Event) {
+    event.stopPropagation();
+    if (!groupMeta?.persisted || !groupMeta.folderId) return;
+    const next = (groupMeta.colorIndex + 1) % GROUP_COLORS.length;
+    void commands.runCommand(`group.color=${groupMeta.folderId}|${next}`).catch(() => {});
   }
 
   function cancelRename() {
@@ -103,6 +132,7 @@
   ].join(" ")}
   style:--tree-level={groupMeta?.treeLevel ?? 0}
   data-motion-key={motionKey}
+  data-group-folder-id={groupMeta?.persisted ? groupMeta.folderId : undefined}
   data-group-expanded={expanded || undefined}
 >
   <div
@@ -231,6 +261,16 @@
     <span class="group-spacer"></span>
 
     {#if groupMeta && !editing}
+      {#if groupMeta.persisted && groupMeta.folderId}
+        <button
+          type="button"
+          class="group-color-dot"
+          style:background={GROUP_COLORS[groupMeta.colorIndex % GROUP_COLORS.length]}
+          title="Grup rengini değiştir"
+          aria-label="Grup rengini değiştir"
+          onclick={cycleColor}
+        ></button>
+      {/if}
       <button
         type="button"
         class="group-edit-btn"
@@ -295,6 +335,21 @@
     color: var(--color-text);
     font-size: 12.5px;
     outline: none;
+  }
+
+  .group-color-dot {
+    width: 10px;
+    height: 10px;
+    border-radius: 999px;
+    border: 1px solid rgba(255, 255, 255, 0.35);
+    padding: 0;
+    cursor: pointer;
+    flex: none;
+    transition: transform 0.12s ease;
+  }
+
+  .group-color-dot:hover {
+    transform: scale(1.2);
   }
 
   .group-edit-btn {

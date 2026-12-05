@@ -403,7 +403,11 @@ impl Shell {
             .successor_pool(profile, space)
             .iter()
             .position(|x| *x == id);
+        let old_parent = self.items.get(id).and_then(|item| item.parent);
         let mut fx = self.items.remove(id);
+        if let Some(folder) = old_parent {
+            self.items.prune_empty_folder(folder);
+        }
         if let Some(closed) = closed {
             self.remember_closed(closed);
         }
@@ -649,7 +653,11 @@ impl Shell {
         } else {
             self.cancel_discard_probe(id);
         }
+        let old_parent = self.items.get(id).and_then(|item| item.parent);
         let effects = self.items.remove(id);
+        if let Some(folder) = old_parent {
+            self.items.prune_empty_folder(folder);
+        }
         for (window_id, space, was_active) in affected {
             let replacement = was_active
                 .then(|| self.today_tabs(space).into_iter().next())
@@ -976,8 +984,26 @@ impl Shell {
             space,
             section: SpaceSection::Today,
         };
-        let next = self.linked_insert_anchor(source, placement);
-        self.items.move_tab_to_root(child, placement, next);
+        if let Some(source_folder) = self
+            .items
+            .get(source)
+            .filter(|item| item.placement == placement)
+            .and_then(|item| item.parent)
+        {
+            let next_in_folder = {
+                let siblings = self.items.children(source_folder);
+                siblings
+                    .iter()
+                    .position(|entry| *entry == source)
+                    .and_then(|at| siblings.get(at + 1).copied())
+                    .filter(|next| *next != child)
+            };
+            self.items
+                .move_tab_to_folder(child, source_folder, next_in_folder);
+        } else {
+            let next = self.linked_insert_anchor(source, placement);
+            self.items.move_tab_to_root(child, placement, next);
+        }
         if !foreground {
             self.last_linked_child = Some((source, child));
         }
@@ -1072,16 +1098,34 @@ impl Shell {
         if !self.items.insert_tab(id, today) {
             return;
         }
-        let next = {
-            let roots = self.items.roots(today);
-            roots
-                .iter()
-                .position(|root| *root == source)
-                .and_then(|at| roots.get(at + 1).copied())
-                .filter(|next| *next != id)
-        };
-        if let Some(next) = next {
-            self.items.move_tab_to_root(id, today, Some(next));
+        if let Some(source_folder) = self
+            .items
+            .get(source)
+            .filter(|item| item.placement == today)
+            .and_then(|item| item.parent)
+        {
+            let next_in_folder = {
+                let siblings = self.items.children(source_folder);
+                siblings
+                    .iter()
+                    .position(|entry| *entry == source)
+                    .and_then(|at| siblings.get(at + 1).copied())
+                    .filter(|next| *next != id)
+            };
+            self.items
+                .move_tab_to_folder(id, source_folder, next_in_folder);
+        } else {
+            let next = {
+                let roots = self.items.roots(today);
+                roots
+                    .iter()
+                    .position(|root| *root == source)
+                    .and_then(|at| roots.get(at + 1).copied())
+                    .filter(|next| *next != id)
+            };
+            if let Some(next) = next {
+                self.items.move_tab_to_root(id, today, Some(next));
+            }
         }
         let mut fx = self.focus_tab(id);
         fx.extend(self.items.navigate(id, url));

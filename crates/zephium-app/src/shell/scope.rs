@@ -48,6 +48,37 @@ impl Shell {
         }
     }
 
+    pub(super) fn folder_in_scope(&self, id: ItemId, profile: ProfileId, space: SpaceId) -> bool {
+        if self.profile_deletion_quarantines(profile) {
+            return false;
+        }
+        if self
+            .spaces
+            .get(space)
+            .is_none_or(|candidate| candidate.profile != profile)
+        {
+            return false;
+        }
+        let Some(item) = self
+            .items
+            .get(id)
+            .filter(|item| matches!(item.kind, zephium_core::item::ItemKind::Folder { .. }))
+        else {
+            return false;
+        };
+        match item.placement {
+            Placement::Favorites { space: item_space }
+            | Placement::Space {
+                space: item_space, ..
+            } => item_space == space,
+            Placement::Mini { .. } => false,
+        }
+    }
+
+    pub(super) fn node_in_scope(&self, id: ItemId, profile: ProfileId, space: SpaceId) -> bool {
+        self.item_in_scope(id, profile, space) || self.folder_in_scope(id, profile, space)
+    }
+
     pub(super) fn item_in_focused_scope(&self, id: ItemId) -> bool {
         self.windows
             .focused()

@@ -372,6 +372,16 @@ aside :has(> [data-zephium-address]:focus),
   --group-bg-hover: rgba(96, 166, 132, 0.16);
 }
 
+.aether-tint-6 {
+  --group-bg: rgba(217, 122, 84, 0.14);
+  --group-bg-hover: rgba(217, 122, 84, 0.19);
+}
+
+.aether-tint-7 {
+  --group-bg: rgba(143, 155, 176, 0.14);
+  --group-bg-hover: rgba(143, 155, 176, 0.19);
+}
+
 /* Background tab opened tooltip & subtle pulse */
 .aether-bg-new {
   animation: aether-bg-pulse 1.2s ease-out;

@@ -370,7 +370,9 @@
     untrack(() => {
       if (command.id.startsWith("tab.lineage=")) {
         const [parentId, childId] = command.id.slice("tab.lineage=".length).split(":");
-        if (parentId && childId) recordTabLineage(parentId, childId);
+        if (parentId && childId && !profiles.inPrivate() && !vault.inVault()) {
+          recordTabLineage(parentId, childId);
+        }
       }
       if (command.id === "split.choose") chooseSplit();
       if (command.id === "tab.copyLink") void tabs.copyMenuTargetLink().then(linkCopied);

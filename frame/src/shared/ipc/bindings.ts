@@ -3167,7 +3167,7 @@ export type SidebarMenuExtension = {
  *  into [`ItemsState::tabs`]. The node id and tab id intentionally match, but
  *  the explicit reference keeps consumers from inferring that invariant.
  */
-export type SidebarNodeKindView = { type: "folder"; name: string } | { type: "tab"; tab_id: string };
+export type SidebarNodeKindView = { type: "folder"; name: string; color?: number | null; collapsed?: boolean } | { type: "tab"; tab_id: string };
 
 /**
  *  One pre-order entry in the focused sidebar tree. Parents always precede
@@ -3371,6 +3371,11 @@ export type TabFailureReason = "offline" | "host_not_found" | "unreachable" | "t
  *  What the tab menu can offer for the tab it opens on, as the sidebar sees
  *  it. Only availability: the shell checks every action again.
  */
+export type TabMenuGroupOption = {
+	id: string,
+	name: string,
+};
+
 export type TabMenuContext = {
 	/**  A web page is loaded, so it can be copied, duplicated or bookmarked. */
 	page: boolean,
@@ -3389,6 +3394,8 @@ export type TabMenuContext = {
 	 *  in-use indicator.
 	 */
 	media_only: boolean,
+	in_group?: boolean,
+	groups?: TabMenuGroupOption[],
 };
 
 export type TabSwitcherAction = { type: "step"; reverse: boolean } | { type: "select"; index: number } | { type: "commit" } | { type: "cancel" } | { type: "close" } |

@@ -169,6 +169,24 @@
         void tabDrag.move(id, true, before);
         return;
       }
+      const dropFolder = over?.closest<HTMLElement>("[data-group-folder-id]");
+      if (dropFolder?.dataset.groupFolderId && section === "today") {
+        void commands
+          .runCommand(`tab.groupAdd=${id}|${dropFolder.dataset.groupFolderId}`)
+          .catch(() => {});
+        return;
+      }
+      if (before && section === "today") {
+        const beforeUnit = displayUnits.find(
+          (u) => u.kind === "tab" && u.tab.id === before,
+        );
+        if (beforeUnit?.kind === "tab" && beforeUnit.node.parent_id) {
+          void commands
+            .runCommand(`tab.groupAdd=${id}|${beforeUnit.node.parent_id}|${before}`)
+            .catch(() => {});
+          return;
+        }
+      }
       // Dropped among the open tabs from anywhere else: it joins them there.
       // Dropping onto a row does not pair the two; that is Split View's job,
       // from the menu or by dropping onto the page.
@@ -224,7 +242,11 @@
   });
   $effect(() => () => drag.abandon());
 
-  function toggleFolder(key: string) {
+  function toggleFolder(key: string, folderId?: string) {
+    if (folderId) {
+      void commands.runCommand(`group.toggle=${folderId}`).catch(() => {});
+      return;
+    }
     if (folded.has(key)) folded.delete(key);
     else folded.add(key);
   }
@@ -289,10 +311,11 @@
   >
     {#each displayUnits as unit, index (unit.key)}
       {#if unit.kind === "folder"}
+        {@const folderId = unit.groupMeta?.persisted ? (unit.groupMeta.folderId ?? unit.node.id) : undefined}
         <FolderRow
           motionKey={unit.key}
-          expanded={unit.groupMeta ? !folded.has(unit.key) : (!folded.has(unit.key) || showsChild(index, unit.depth))}
-          ontoggle={() => toggleFolder(unit.key)}
+          expanded={folderId ? !unit.node.kind.collapsed : unit.groupMeta ? !folded.has(unit.key) : (!folded.has(unit.key) || showsChild(index, unit.depth))}
+          ontoggle={() => toggleFolder(unit.key, folderId)}
           name={unit.node.kind.name}
           depth={unit.depth}
           groupMeta={unit.groupMeta}

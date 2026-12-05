@@ -4621,6 +4621,16 @@ fn execute_tab_menu_action(
                 axis: Axis::Row,
             },
         ),
+        "groupNew" => dispatch_operation(app, &shell, Command::Run(format!("tab.groupNew={id}"))),
+        "ungroup" => dispatch_operation(app, &shell, Command::Run(format!("tab.ungroup={id}"))),
+        action if action.starts_with("groupAdd.") => {
+            let folder_id = &action["groupAdd.".len()..];
+            dispatch_operation(
+                app,
+                &shell,
+                Command::Run(format!("tab.groupAdd={id}|{folder_id}")),
+            )
+        }
         action if action.starts_with(spaces::TAB_MENU_MOVE) => {
             spaces::move_tab(app, id, &action[spaces::TAB_MENU_MOVE.len()..])
         }
@@ -6860,6 +6870,12 @@ const TAB_MENU_ACTION_IDS: [&str; 14] = [
 ];
 const TAB_MENU_CLEAR_SITE_DATA: usize = 13;
 
+#[derive(Clone, Debug, Deserialize, specta::Type)]
+struct TabMenuGroupOption {
+    id: String,
+    name: String,
+}
+
 /// What the tab menu can offer for the tab it opens on, as the sidebar sees
 /// it. Only availability: the shell checks every action again.
 #[derive(Clone, Debug, Deserialize, specta::Type)]
@@ -6879,6 +6895,10 @@ struct TabMenuContext {
     /// Only what acts on the page's camera, microphone and sound, for the
     /// in-use indicator.
     media_only: bool,
+    #[serde(default)]
+    in_group: bool,
+    #[serde(default)]
+    groups: Vec<TabMenuGroupOption>,
 }
 
 /// `site_protected` is the page's protection standing, absent where site
@@ -7073,6 +7093,33 @@ fn build_tab_menu(
             .collect();
         return Menu::with_items(handle, &items);
     }
+    let group_new = if !context.essential {
+        Some(MenuItemBuilder::with_id("tabmenu.groupNew", "Yeni Gruba Ekle").build(handle)?)
+    } else {
+        None
+    };
+    let group_add_menu = if !context.essential && !context.groups.is_empty() {
+        let mut sub = tauri::menu::SubmenuBuilder::with_id(handle, "tabmenu.groupAddMenu", "Gruba Ekle");
+        for group in context.groups.iter().take(16) {
+            let label = if group.name.trim().is_empty() {
+                "Grup".to_string()
+            } else {
+                group.name.trim().chars().take(48).collect()
+            };
+            sub = sub.item(
+                &MenuItemBuilder::with_id(format!("tabmenu.groupAdd.{}", group.id), label)
+                    .build(handle)?,
+            );
+        }
+        Some(sub.build()?)
+    } else {
+        None
+    };
+    let ungroup = if !context.essential && context.in_group {
+        Some(MenuItemBuilder::with_id("tabmenu.ungroup", "Gruptan Çıkar").build(handle)?)
+    } else {
+        None
+    };
     let second = PredefinedMenuItem::separator(handle)?;
     let close = item(7, "Close Tab", true)?;
     let others = item(8, "Close Other Tabs", context.others)?;
@@ -7088,6 +7135,15 @@ fn build_tab_menu(
         &keep,
         &split,
     ];
+    if let Some(group_new) = &group_new {
+        items.push(group_new);
+    }
+    if let Some(group_add_menu) = &group_add_menu {
+        items.push(group_add_menu);
+    }
+    if let Some(ungroup) = &ungroup {
+        items.push(ungroup);
+    }
     if let Some(move_to) = &move_to {
         items.push(move_to);
     }

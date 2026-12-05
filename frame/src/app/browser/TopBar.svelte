@@ -267,12 +267,30 @@
         void commands.runCommand(`tab.detach=${id},${sx},${sy}`).catch(() => {});
         return;
       }
-    const barBottom = headerEl?.getBoundingClientRect().bottom ?? 108;
+      const barBottom = headerEl?.getBoundingClientRect().bottom ?? 108;
       if (y > barBottom) {
         tabs.dropTab(id, x, y);
         return;
       }
+      const dropChip = over?.closest<HTMLElement>("[data-group-folder-id]");
+      if (dropChip?.dataset.groupFolderId) {
+        void commands
+          .runCommand(`tab.groupAdd=${id}|${dropChip.dataset.groupFolderId}`)
+          .catch(() => {});
+        return;
+      }
       const target = computeTabDrop(x, new Set([id]));
+      if (target.before) {
+        const beforeUnit = displayUnits.find(
+          (u) => u.kind === "tab" && u.tab.id === target.before,
+        );
+        if (beforeUnit?.kind === "tab" && beforeUnit.node.parent_id) {
+          void commands
+            .runCommand(`tab.groupAdd=${id}|${beforeUnit.node.parent_id}|${target.before}`)
+            .catch(() => {});
+          return;
+        }
+      }
       void tabDrag.move(id, false, target.before);
     },
   });
@@ -402,15 +420,49 @@
     return {};
   }
 
+  const GROUP_COLORS = [
+    { index: 0, label: "Mavi", hex: "#5b9bd5" },
+    { index: 1, label: "Mor", hex: "#8286c3" },
+    { index: 2, label: "Turkuaz", hex: "#58a8a2" },
+    { index: 3, label: "Kehribar", hex: "#c9a050" },
+    { index: 4, label: "Gül", hex: "#c97296" },
+    { index: 5, label: "Yeşil", hex: "#5ca882" },
+    { index: 6, label: "Turuncu", hex: "#d97a54" },
+    { index: 7, label: "Gri", hex: "#8f9bb0" },
+  ] as const;
+
+  function findGroupUnit(key: string) {
+    return displayUnits.find((u) => u.kind === "folder" && u.key === key);
+  }
+
   function groupLabel(key: string, fallback: string): string {
+    const unit = findGroupUnit(key);
+    if (unit?.kind === "folder" && unit.groupMeta?.persisted) {
+      return unit.node.kind.name || fallback;
+    }
     void groupNameVersion;
     const saved = parsedGroupNames()[key];
     return typeof saved === "string" && saved.trim() ? saved.trim() : fallback;
   }
 
+  function isGroupCollapsed(key: string): boolean {
+    const unit = findGroupUnit(key);
+    if (unit?.kind === "folder" && unit.groupMeta?.persisted) {
+      return Boolean(unit.node.kind.collapsed);
+    }
+    return folded.has(key);
+  }
+
   let groupNameVersion = $state(0);
   let stripMenu = $state<{ x: number; y: number } | null>(null);
-  let groupMenu = $state<{ key: string; name: string; x: number; y: number } | null>(null);
+  let groupMenu = $state<{
+    key: string;
+    folderId: string | null;
+    colorIndex: number;
+    name: string;
+    x: number;
+    y: number;
+  } | null>(null);
   let renamingGroup = $state(false);
   let renameGroupDraft = $state("");
 
@@ -438,18 +490,24 @@
       .catch(() => {});
   }
 
-  function openGroupMenu(event: MouseEvent, key: string, fallbackName: string) {
+  function openGroupMenu(
+    event: MouseEvent,
+    key: string,
+    fallbackName: string,
+    folderId: string | null,
+    colorIndex: number,
+  ) {
     event.preventDefault();
     event.stopPropagation();
     stripMenu = null;
     renamingGroup = false;
     const currentName = groupLabel(key, fallbackName);
     renameGroupDraft = currentName;
-    const w = 224;
-    const h = 164;
+    const w = 236;
+    const h = folderId ? 248 : 164;
     const x = Math.min(event.clientX, Math.max(8, window.innerWidth - w - 8));
     const y = Math.min(event.clientY, Math.max(8, window.innerHeight - h - 8));
-    groupMenu = { key, name: currentName, x, y };
+    groupMenu = { key, folderId, colorIndex, name: currentName, x, y };
     void commands
       .runCommand(`topbar.popover=${Math.round(x)},${Math.round(y)},${w},${h}`)
       .catch(() => {});
@@ -458,6 +516,13 @@
   function saveGroupRename() {
     if (!groupMenu) return;
     const trimmed = renameGroupDraft.trim();
+    if (groupMenu.folderId) {
+      if (trimmed) {
+        void commands.runCommand(`group.rename=${groupMenu.folderId}|${trimmed}`).catch(() => {});
+      }
+      closeTopMenus();
+      return;
+    }
     const map = { ...parsedGroupNames() };
     if (trimmed) map[groupMenu.key] = trimmed;
     else delete map[groupMenu.key];
@@ -468,9 +533,25 @@
     closeTopMenus();
   }
 
-  function closeGroupTabs(key: string) {
-    const ids = groupTabIds(key);
+  function setGroupColor(folderId: string, colorIndex: number) {
+    void commands.runCommand(`group.color=${folderId}|${colorIndex}`).catch(() => {});
+    if (groupMenu && groupMenu.folderId === folderId) {
+      groupMenu = { ...groupMenu, colorIndex };
+    }
+  }
+
+  function ungroupFolder(folderId: string) {
     closeTopMenus();
+    void commands.runCommand(`group.ungroup=${folderId}`).catch(() => {});
+  }
+
+  function closeGroupTabs(key: string, folderId?: string | null) {
+    closeTopMenus();
+    if (folderId) {
+      void commands.runCommand(`group.close=${folderId}`).catch(() => {});
+      return;
+    }
+    const ids = groupTabIds(key);
     for (const tid of ids) {
       tabs.close(tid);
     }
@@ -502,9 +583,20 @@
     };
   });
 
-  function toggleGroup(key: string) {
+  function toggleGroup(key: string, folderId?: string | null) {
+    if (folderId) {
+      void commands.runCommand(`group.toggle=${folderId}`).catch(() => {});
+      return;
+    }
     if (folded.has(key)) folded.delete(key);
     else folded.add(key);
+  }
+
+  function rootIdForDrop(beforeTabId: string | null): string {
+    if (!beforeTabId) return "";
+    const unit = displayUnits.find((u) => u.kind === "tab" && u.tab.id === beforeTabId);
+    if (unit?.kind === "tab" && unit.node.parent_id) return unit.node.parent_id;
+    return beforeTabId;
   }
 
   const PIN_STORAGE_KEY = "aether.topbar.pinned";
@@ -969,16 +1061,18 @@
     >
       {#each displayUnits as unit (unit.key)}
         {#if unit.kind === "folder"}
-          {@const collapsed = folded.has(unit.key)}
+          {@const folderId = unit.groupMeta?.persisted ? (unit.groupMeta.folderId ?? unit.node.id) : null}
+          {@const collapsed = folderId ? Boolean(unit.node.kind.collapsed) : folded.has(unit.key)}
           {@const colorIdx = unit.groupMeta?.colorIndex ?? 0}
           <button
             type="button"
             class={`topbar-group-chip aether-tint-${colorIdx}`}
             draggable="true"
             data-collapsed={collapsed || undefined}
+            data-group-folder-id={folderId ?? undefined}
             title={collapsed ? "Grubu aç · Sürükleyerek taşı · Sağ tık: Menü" : "Grubu daralt · Sürükleyerek taşı · Sağ tık: Menü"}
-            onclick={() => toggleGroup(unit.key)}
-            oncontextmenu={(e) => openGroupMenu(e, unit.key, unit.node.kind.name)}
+            onclick={() => toggleGroup(unit.key, folderId)}
+            oncontextmenu={(e) => openGroupMenu(e, unit.key, unit.node.kind.name, folderId, colorIdx)}
             ondragstart={() => {
               groupDragKey = unit.key;
             }}
@@ -989,10 +1083,18 @@
             ondrop={(e) => {
               e.preventDefault();
               if (!groupDragKey) return;
-              const ids = groupTabIds(groupDragKey);
-              const target = computeTabDrop(e.clientX, new Set(ids));
-              for (const tid of ids) {
-                void tabDrag.move(tid, false, target.before);
+              const draggedUnit = findGroupUnit(groupDragKey);
+              if (draggedUnit?.kind === "folder" && draggedUnit.groupMeta?.persisted) {
+                const draggedId = draggedUnit.groupMeta.folderId ?? draggedUnit.node.id;
+                if (folderId && draggedId !== folderId) {
+                  void commands.runCommand(`group.move=${draggedId}|${folderId}`).catch(() => {});
+                }
+              } else {
+                const ids = groupTabIds(groupDragKey);
+                const target = computeTabDrop(e.clientX, new Set(ids));
+                for (const tid of ids) {
+                  void tabDrag.move(tid, false, target.before);
+                }
               }
               groupDragKey = null;
             }}
@@ -1037,10 +1139,19 @@
               ondrop={(e) => {
                 e.preventDefault();
                 if (!groupDragKey) return;
-                const ids = groupTabIds(groupDragKey);
-                if (!ids.includes(tab.id)) {
-                  for (const tid of ids) {
-                    void tabDrag.move(tid, false, tab.id);
+                const draggedUnit = findGroupUnit(groupDragKey);
+                if (draggedUnit?.kind === "folder" && draggedUnit.groupMeta?.persisted) {
+                  const draggedId = draggedUnit.groupMeta.folderId ?? draggedUnit.node.id;
+                  const targetRoot = rootIdForDrop(tab.id);
+                  if (targetRoot !== draggedId) {
+                    void commands.runCommand(`group.move=${draggedId}|${targetRoot}`).catch(() => {});
+                  }
+                } else {
+                  const ids = groupTabIds(groupDragKey);
+                  if (!ids.includes(tab.id)) {
+                    for (const tid of ids) {
+                      void tabDrag.move(tid, false, tab.id);
+                    }
                   }
                 }
                 groupDragKey = null;
@@ -1538,7 +1649,7 @@
 
 {#if groupMenu}
   {@const gm = groupMenu}
-  {@const isCollapsed = folded.has(gm.key)}
+  {@const isCollapsed = isGroupCollapsed(gm.key)}
   <div
     class="topbar-ctx-menu"
     role="menu"
@@ -1563,12 +1674,28 @@
         <button type="submit" class="topbar-ctx-save">Kaydet</button>
       </form>
     {:else}
+      {#if gm.folderId}
+        <div class="topbar-ctx-colors" role="group" aria-label="Grup rengi">
+          {#each GROUP_COLORS as swatch (swatch.index)}
+            <button
+              type="button"
+              class="topbar-ctx-swatch"
+              class:selected={gm.colorIndex === swatch.index}
+              style:background={swatch.hex}
+              title={swatch.label}
+              aria-label={swatch.label}
+              onclick={() => setGroupColor(gm.folderId!, swatch.index)}
+            ></button>
+          {/each}
+        </div>
+        <div class="topbar-ctx-sep"></div>
+      {/if}
       <button
         type="button"
         class="topbar-ctx-item"
         role="menuitem"
         onclick={() => {
-          toggleGroup(gm.key);
+          toggleGroup(gm.key, gm.folderId);
           closeTopMenus();
         }}
       >
@@ -1592,12 +1719,22 @@
       >
         Gruptaki Sekmeleri Yenile
       </button>
+      {#if gm.folderId}
+        <button
+          type="button"
+          class="topbar-ctx-item"
+          role="menuitem"
+          onclick={() => ungroupFolder(gm.folderId!)}
+        >
+          Grubu Dağıt
+        </button>
+      {/if}
       <div class="topbar-ctx-sep"></div>
       <button
         type="button"
         class="topbar-ctx-item danger"
         role="menuitem"
-        onclick={() => closeGroupTabs(gm.key)}
+        onclick={() => closeGroupTabs(gm.key, gm.folderId)}
       >
         Grubu Kapat
       </button>
@@ -2011,6 +2148,33 @@
 
   .topbar-ctx-item.danger:hover {
     background: rgba(239, 68, 68, 0.16);
+  }
+
+  .topbar-ctx-colors {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    padding: 6px 8px;
+  }
+
+  .topbar-ctx-swatch {
+    width: 18px;
+    height: 18px;
+    border-radius: 999px;
+    border: 2px solid transparent;
+    padding: 0;
+    cursor: pointer;
+    transition: transform 0.12s ease, border-color 0.12s ease;
+  }
+
+  .topbar-ctx-swatch:hover {
+    transform: scale(1.15);
+  }
+
+  .topbar-ctx-swatch.selected {
+    border-color: #ffffff;
+    box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.35);
   }
 
   .topbar-ctx-sep {

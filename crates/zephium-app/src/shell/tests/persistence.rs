@@ -119,3 +119,263 @@ fn a_committed_address_arms_one_deadline_and_structure_preempts_it() {
     assert!(structural < armed);
     assert!(structural <= structural_started + PERSIST_MAX_AGE);
 }
+
+#[test]
+fn tab_groups_persist_metadata_order_membership_spaces_and_restore_without_reset() {
+    let store = Arc::new(FakeStore::default());
+    let (mut shell, _engine, _screen) = setup_with(store.clone());
+    shell.handle(Command::Bootstrap);
+    // Ensure startup preference is "continue where I left off" (restore).
+    shell.tab_preferences.start_with_new_tab = false;
+
+    let profile = shell.windows.focused().unwrap().profile;
+    let space1 = shell.windows.focused().unwrap().space;
+    let today1 = Placement::Space {
+        space: space1,
+        section: SpaceSection::Today,
+    };
+
+    // Create 3 web tabs in Space 1.
+    let t1 = ItemId::generate();
+    let t2 = ItemId::generate();
+    let t3 = ItemId::generate();
+    for (id, url, title) in [
+        (t1, "https://one.example/", "One"),
+        (t2, "https://two.example/", "Two"),
+        (t3, "https://three.example/", "Three"),
+    ] {
+        assert!(shell.items.insert_unloaded_tab(
+            id,
+            today1,
+            url::Url::parse(url).unwrap(),
+            title
+        ));
+    }
+    shell.commit(Vec::new());
+    store.events.lock().unwrap().clear();
+
+    // 1. Create Group A with t1 -> must persist immediately.
+    let res = shell.handle_operation(Command::Run(format!("tab.groupNew={t1}")));
+    assert!(matches!(
+        res.outcome,
+        zephium_ipc::OperationOutcome::Applied | zephium_ipc::OperationOutcome::Deferred
+    ));
+    assert!(store.events.lock().unwrap().contains(&"save"));
+    let group_a = shell.items.get(t1).unwrap().parent.expect("t1 in group A");
+
+    // 2. Rename Group A, change color to 3, add t2 before t1, collapse Group A.
+    store.events.lock().unwrap().clear();
+    assert!(matches!(
+        shell
+            .handle_operation(Command::Run(format!("group.rename={group_a}|İş")))
+            .outcome,
+        zephium_ipc::OperationOutcome::Applied | zephium_ipc::OperationOutcome::Deferred
+    ));
+    assert!(store.events.lock().unwrap().contains(&"save"));
+
+    store.events.lock().unwrap().clear();
+    assert!(matches!(
+        shell
+            .handle_operation(Command::Run(format!("group.color={group_a}|3")))
+            .outcome,
+        zephium_ipc::OperationOutcome::Applied | zephium_ipc::OperationOutcome::Deferred
+    ));
+    assert!(store.events.lock().unwrap().contains(&"save"));
+
+    store.events.lock().unwrap().clear();
+    assert!(matches!(
+        shell
+            .handle_operation(Command::Run(format!("tab.groupAdd={t2}|{group_a}|{t1}")))
+            .outcome,
+        zephium_ipc::OperationOutcome::Applied | zephium_ipc::OperationOutcome::Deferred
+    ));
+    assert!(store.events.lock().unwrap().contains(&"save"));
+
+    store.events.lock().unwrap().clear();
+    assert!(matches!(
+        shell
+            .handle_operation(Command::Run(format!("group.collapsed={group_a}|true")))
+            .outcome,
+        zephium_ipc::OperationOutcome::Applied | zephium_ipc::OperationOutcome::Deferred
+    ));
+    assert!(store.events.lock().unwrap().contains(&"save"));
+
+    // 3. Create Group B with t3, rename to "Araştırma", color 5, then reorder Group B before Group A.
+    assert!(matches!(
+        shell
+            .handle_operation(Command::Run(format!("tab.groupNew={t3}")))
+            .outcome,
+        zephium_ipc::OperationOutcome::Applied | zephium_ipc::OperationOutcome::Deferred
+    ));
+    let group_b = shell.items.get(t3).unwrap().parent.expect("t3 in group B");
+    assert!(matches!(
+        shell
+            .handle_operation(Command::Run(format!("group.rename={group_b}|Araştırma")))
+            .outcome,
+        zephium_ipc::OperationOutcome::Applied | zephium_ipc::OperationOutcome::Deferred
+    ));
+    assert!(matches!(
+        shell
+            .handle_operation(Command::Run(format!("group.color={group_b}|5")))
+            .outcome,
+        zephium_ipc::OperationOutcome::Applied | zephium_ipc::OperationOutcome::Deferred
+    ));
+    store.events.lock().unwrap().clear();
+    assert!(matches!(
+        shell
+            .handle_operation(Command::Run(format!("group.move={group_b}|{group_a}")))
+            .outcome,
+        zephium_ipc::OperationOutcome::Applied | zephium_ipc::OperationOutcome::Deferred
+    ));
+    assert!(store.events.lock().unwrap().contains(&"save"));
+
+    // 4. Create Space 2 in same profile with its own group so spaces never mix.
+    let space2 = SpaceId::generate();
+    assert!(shell.spaces.insert(zephium_core::spaces::Space {
+        id: space2,
+        profile,
+        name: "Space 2".into(),
+        look: Default::default(),
+    }));
+    let today2 = Placement::Space {
+        space: space2,
+        section: SpaceSection::Today,
+    };
+    let s2_t1 = ItemId::generate();
+    assert!(shell.items.insert_unloaded_tab(
+        s2_t1,
+        today2,
+        url::Url::parse("https://space2.example/").unwrap(),
+        "Space 2 Tab"
+    ));
+    let s2_group = ItemId::generate();
+    assert!(shell.items.insert_folder_at(
+        s2_group,
+        today2,
+        "Kişisel".into(),
+        Some(1),
+        false,
+        None,
+    ));
+    assert!(shell.items.move_tab_to_folder(s2_t1, s2_group, None));
+
+    // 5. Create Özel Alan (vault) profile with a group and tab -> must NEVER persist.
+    let vault_profile = ProfileId::generate();
+    assert!(shell.profiles.insert(zephium_core::profiles::Profile {
+        id: vault_profile,
+        name: "Özel Alan".into(),
+        kind: zephium_core::profiles::ProfileKind::Named,
+    }));
+    let vault_space = SpaceId::generate();
+    assert!(shell.spaces.insert(zephium_core::spaces::Space {
+        id: vault_space,
+        profile: vault_profile,
+        name: "Özel Alan".into(),
+        look: Default::default(),
+    }));
+    let vault_today = Placement::Space {
+        space: vault_space,
+        section: SpaceSection::Today,
+    };
+    let vault_group = ItemId::generate();
+    let vault_tab = ItemId::generate();
+    assert!(shell.items.insert_folder_at(
+        vault_group,
+        vault_today,
+        "Gizli Grup".into(),
+        Some(4),
+        true,
+        None,
+    ));
+    assert!(shell.items.insert_unloaded_tab(
+        vault_tab,
+        vault_today,
+        url::Url::parse("https://vault.example/").unwrap(),
+        "Vault"
+    ));
+    assert!(shell.items.move_tab_to_folder(vault_tab, vault_group, None));
+
+    // Simulate force-kill right after persist (no graceful shutdown).
+    shell.persist();
+    let saved_snapshot = store
+        .saved
+        .lock()
+        .unwrap()
+        .clone()
+        .expect("saved session snapshot");
+
+    // Verify Vault group and tab were NOT saved.
+    assert!(
+        !saved_snapshot.items.iter().any(|i| i.id == vault_group || i.id == vault_tab),
+        "Özel Alan groups and tabs must never be persisted"
+    );
+
+    // Verify JSON round-trip (same path as SQLite store).
+    let encoded = serde_json::to_string(&saved_snapshot).unwrap();
+    let decoded: SessionState = serde_json::from_str(&encoded).unwrap();
+
+    // Bootstrap a fresh Shell from the decoded snapshot (simulating restart).
+    let store2 = Arc::new(FakeStore::default());
+    *store2.saved.lock().unwrap() = Some(decoded);
+    let (mut shell2, _engine2, _screen2) = setup_with(store2.clone());
+    shell2.tab_preferences.start_with_new_tab = false;
+    shell2.handle(Command::Bootstrap);
+
+    // Simulate tab loading events right after startup: must not reset group membership.
+    shell2.handle(Command::Engine(EngineEvent::UrlChanged {
+        id: t2,
+        url: "https://two.example/loaded".into(),
+    }));
+    shell2.handle(Command::Engine(EngineEvent::TitleChanged {
+        id: t2,
+        title: "Two Loaded".into(),
+    }));
+
+    // Verify Space 1 group order: Group B ("Araştırma") comes before Group A ("İş").
+    let roots1: Vec<ItemId> = shell2
+        .items
+        .roots(today1)
+        .iter()
+        .copied()
+        .filter(|id| *id == group_a || *id == group_b)
+        .collect();
+    assert_eq!(roots1, vec![group_b, group_a]);
+
+    // Verify Group A metadata and child order [t2, t1].
+    match &shell2.items.get(group_a).unwrap().kind {
+        zephium_core::item::ItemKind::Folder {
+            name,
+            color,
+            collapsed,
+        } => {
+            assert_eq!(name, "İş");
+            assert_eq!(*color, Some(3));
+            assert!(*collapsed);
+        }
+        _ => panic!("expected group A to be a folder"),
+    }
+    assert_eq!(shell2.items.children(group_a), &[t2, t1]);
+    assert_eq!(shell2.items.get(t2).unwrap().parent, Some(group_a));
+    assert_eq!(shell2.items.get(t1).unwrap().parent, Some(group_a));
+
+    // Verify Group B metadata and child order [t3].
+    match &shell2.items.get(group_b).unwrap().kind {
+        zephium_core::item::ItemKind::Folder {
+            name,
+            color,
+            collapsed,
+        } => {
+            assert_eq!(name, "Araştırma");
+            assert_eq!(*color, Some(5));
+            assert!(!*collapsed);
+        }
+        _ => panic!("expected group B to be a folder"),
+    }
+    assert_eq!(shell2.items.children(group_b), &[t3]);
+
+    // Verify Space 2 group is isolated in Space 2.
+    assert_eq!(shell2.items.roots(today2), &[s2_group]);
+    assert_eq!(shell2.items.children(s2_group), &[s2_t1]);
+    assert!(shell2.items.get(vault_group).is_none());
+    assert!(shell2.items.get(vault_tab).is_none());
+}

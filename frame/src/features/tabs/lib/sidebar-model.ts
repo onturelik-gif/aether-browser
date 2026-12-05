@@ -13,12 +13,19 @@ export type AutoGroupMeta = {
   icon: TabView["icon"];
   isSubgroup?: boolean;
   treeLevel?: number;
+  /** True when backed by an authoritative persisted Rust Folder item. */
+  persisted?: boolean;
+  /** Authoritative Rust ItemId for persisted tab groups. */
+  folderId?: string;
+  collapsed?: boolean;
 };
 
 export type SidebarFolderEntry = {
   kind: "folder";
   key: string;
-  node: SidebarNodeView & { kind: { type: "folder"; name: string } };
+  node: SidebarNodeView & {
+    kind: { type: "folder"; name: string; color?: number | null; collapsed?: boolean };
+  };
   depth: number;
   groupMeta?: AutoGroupMeta;
 };
@@ -332,6 +339,57 @@ function autoGroupBySite(units: SidebarDisplayUnit[]): SidebarDisplayUnit[] {
   return output;
 }
 
+function decoratePersistedGroups(units: SidebarDisplayUnit[]): SidebarDisplayUnit[] {
+  const output: SidebarDisplayUnit[] = [...units];
+  for (let i = 0; i < output.length; i++) {
+    const unit = output[i]!;
+    if (unit.kind !== "folder" || unit.groupMeta) continue;
+    const folderId = unit.node.id;
+    const colorIndex = Math.max(0, Math.min(7, unit.node.kind.color ?? 0));
+    const collapsed = Boolean(unit.node.kind.collapsed);
+    let count = 0;
+    let firstIcon: TabView["icon"] = null;
+    let lastTabIndex = -1;
+    for (let j = i + 1; j < output.length; j++) {
+      const child = output[j]!;
+      if (child.depth <= unit.depth) break;
+      if (child.kind === "tab") {
+        count += 1;
+        if (!firstIcon && child.tab.icon) firstIcon = child.tab.icon;
+        output[j] = {
+          ...child,
+          groupColorIndex: colorIndex,
+          groupLast: false,
+        };
+        lastTabIndex = j;
+      } else if (child.kind === "split") {
+        count += child.tabs.length;
+        if (!firstIcon && child.tabs[0]?.tab.icon) firstIcon = child.tabs[0].tab.icon;
+      }
+    }
+    if (lastTabIndex !== -1) {
+      const last = output[lastTabIndex]!;
+      if (last.kind === "tab") {
+        output[lastTabIndex] = { ...last, groupLast: true };
+      }
+    }
+    output[i] = {
+      ...unit,
+      groupMeta: {
+        host: "",
+        count,
+        colorIndex,
+        icon: firstIcon,
+        treeLevel: unit.depth,
+        persisted: true,
+        folderId,
+        collapsed,
+      },
+    };
+  }
+  return output;
+}
+
 export function sidebarDisplayUnits(
   section: SidebarSectionView,
   entries: readonly SidebarEntry[],
@@ -380,7 +438,7 @@ export function sidebarDisplayUnits(
     }
   }
 
-  return section === "today" ? autoGroupBySite(base) : base;
+  return section === "today" ? decoratePersistedGroups(autoGroupBySite(base)) : base;
 }
 
 /** Keep the real active tab visible even when its parent was folded. */
@@ -399,9 +457,12 @@ export function collapsedSidebarUnits(
       ancestors.push(unit.depth);
       continue;
     }
-    if (unit.kind !== "folder" || !folded.has(unit.key)) continue;
-    // Auto-groups always collapse cleanly when clicked so the user can hide
-    // and reveal the group at will, even if a tab inside it is active.
+    if (unit.kind !== "folder") continue;
+    const isCollapsed = unit.groupMeta?.persisted
+      ? Boolean(unit.node.kind.collapsed)
+      : folded.has(unit.key);
+    if (!isCollapsed) continue;
+    // Persisted tab groups and auto-groups collapse cleanly when toggled.
     if (unit.groupMeta) {
       ancestors.push(unit.depth);
       continue;
