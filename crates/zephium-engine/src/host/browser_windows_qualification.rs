@@ -611,3 +611,124 @@ fn native_resource_save_reaches_broker_only_for_current_foreground_menu() {
         assert_eq!(started.get(), expected);
     }
 }
+
+#[test]
+#[ignore = "requires installed WebView2; verifies live blank-page context menu screenshot button"]
+fn blank_page_context_menu_screenshot_button_opens_overlay() {
+    use std::cell::Cell;
+    unsafe {
+        CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok().unwrap();
+    }
+    let profile = tempfile::tempdir().unwrap();
+    let host = Host::new();
+    unsafe {
+        let _ = ShowWindow(host.0, SW_SHOWNOACTIVATE);
+    }
+    let loaded = Rc::new(Cell::new(false));
+    let page_loaded = loaded.clone();
+    let core_slot: Rc<RefCell<Option<ICoreWebView2>>> = Rc::new(RefCell::new(None));
+    let core_for_title = core_slot.clone();
+    let triggered = Rc::new(Cell::new(false));
+    let triggered_title = triggered.clone();
+
+    let mut context = wry::WebContext::new(Some(profile.path().to_owned()));
+    let view = WebViewBuilder::new_with_web_context(&mut context)
+        .with_bounds(wry::Rect {
+            position: wry::dpi::LogicalPosition::new(0.0, 0.0).into(),
+            size: wry::dpi::LogicalSize::new(800.0, 600.0).into(),
+        })
+        .with_visible(true)
+        .with_focused(false)
+        .with_initialization_script_for_main_only(
+            super::construction::BLANK_PAGE_CONTEXT_MENU_JS,
+            false,
+        )
+        .with_on_page_load_handler(move |event, _| {
+            if matches!(event, wry::PageLoadEvent::Finished) {
+                page_loaded.set(true);
+            }
+        })
+        .with_document_title_changed_handler(move |title| {
+            if title.starts_with("__aether_ctx_screenshot__:") {
+                triggered_title.set(true);
+                if let Some(core) = core_for_title.borrow().clone() {
+                    super::page_open::windows_screenshot::start_screenshot_overlay(core);
+                }
+            }
+        })
+        .with_html("<!doctype html><html><head><title>Test Page</title></head><body style='margin:0;width:100vw;height:100vh;background:#000'></body></html>")
+        .build_as_child(&host)
+        .unwrap();
+
+    *core_slot.borrow_mut() = Some(unsafe { view.controller().CoreWebView2().unwrap() });
+    until(|| loaded.get());
+
+    // 1. Right-click on blank body to open custom context menu.
+    for kind in ["mousePressed", "mouseReleased"] {
+        protocol(
+            &view,
+            "Input.dispatchMouseEvent",
+            serde_json::json!({
+                "type": kind, "x": 120, "y": 120, "button": "right", "clickCount": 1
+            }),
+        );
+    }
+
+    let rect_res = protocol(
+        &view,
+        "Runtime.evaluate",
+        serde_json::json!({
+            "expression": "(() => { const b = document.querySelector('[data-aether-ctx-menu=\"1\"] button[title=\"Ekran görüntüsü al\"]'); if (!b) return null; const r = b.getBoundingClientRect(); return JSON.stringify({ x: r.left + r.width / 2, y: r.top + r.height / 2 }); })()",
+            "returnByValue": true
+        }),
+    );
+    let coords_raw = rect_res
+        .pointer("/result/value")
+        .and_then(|v| v.as_str())
+        .expect("blank-page context menu camera button must exist after right-click");
+    let coords: serde_json::Value = serde_json::from_str(coords_raw).unwrap();
+    let cx = coords["x"].as_f64().unwrap();
+    let cy = coords["y"].as_f64().unwrap();
+
+    // 2. Left-click the camera button in the custom menu.
+    for kind in ["mousePressed", "mouseReleased"] {
+        protocol(
+            &view,
+            "Input.dispatchMouseEvent",
+            serde_json::json!({
+                "type": kind, "x": cx, "y": cy, "button": "left", "clickCount": 1
+            }),
+        );
+    }
+
+    until(|| triggered.get());
+
+    // 3. Verify the real screenshot overlay (#__aether_shot_root) appeared and menu closed.
+    let mut overlay_open = false;
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while Instant::now() < deadline {
+        let check = protocol(
+            &view,
+            "Runtime.evaluate",
+            serde_json::json!({
+                "expression": "JSON.stringify({ overlay: !!document.getElementById('__aether_shot_root'), menu: !!document.querySelector('[data-aether-ctx-menu=\"1\"]'), title: document.title })",
+                "returnByValue": true
+            }),
+        );
+        if let Some(raw) = check.pointer("/result/value").and_then(|v| v.as_str()) {
+            let state: serde_json::Value = serde_json::from_str(raw).unwrap();
+            if state["overlay"].as_bool() == Some(true)
+                && state["menu"].as_bool() == Some(false)
+                && state["title"].as_str() == Some("Test Page")
+            {
+                overlay_open = true;
+                break;
+            }
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(
+        overlay_open,
+        "screenshot overlay (#__aether_shot_root) must open, menu must close, and title must restore"
+    );
+}

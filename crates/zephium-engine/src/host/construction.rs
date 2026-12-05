@@ -40,6 +40,110 @@ use objc2::rc::Retained;
 #[cfg(target_os = "windows")]
 use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Environment;
 
+pub(super) const BLANK_PAGE_CONTEXT_MENU_JS: &str = r#"(function(){
+  if(window!==window.top)return;
+  var menu=null;
+  function hideMenu(){
+    if(menu){menu.remove();menu=null;}
+  }
+  function isEditable(el){
+    if(!el||!el.closest)return false;
+    return !!el.closest("a[href],img,video,audio,input,textarea,select,[contenteditable='true'],[contenteditable='']");
+  }
+  function mkSvg(specs){
+    var NS="http://www.w3.org/2000/svg";
+    var s=document.createElementNS(NS,"svg");
+    s.setAttribute("width","16");
+    s.setAttribute("height","16");
+    s.setAttribute("viewBox","0 0 24 24");
+    s.setAttribute("fill","none");
+    s.setAttribute("stroke","currentColor");
+    s.setAttribute("stroke-width","2");
+    s.setAttribute("stroke-linecap","round");
+    s.setAttribute("stroke-linejoin","round");
+    s.style.pointerEvents="none";
+    for(var i=0;i<specs.length;i++){
+      var sp=specs[i];
+      var el=document.createElementNS(NS,sp[0]);
+      for(var k in sp[1])el.setAttribute(k,sp[1][k]);
+      s.appendChild(el);
+    }
+    return s;
+  }
+  function triggerTitleSignal(prefix){
+    try{
+      var prev=document.title;
+      var token=prefix+Date.now();
+      document.title=token;
+      setTimeout(function(){
+        if(document.title===token)document.title=prev;
+      },120);
+    }catch(_){}
+  }
+  function mkIconBtn(specs,title,onClick){
+    var b=document.createElement("button");
+    b.type="button";
+    b.title=title;
+    b.appendChild(mkSvg(specs));
+    b.style.cssText="flex:1;height:34px;border:0;border-radius:8px;background:transparent;color:rgb(228,228,231);display:grid;place-items:center;cursor:pointer;padding:0;transition:background-color 100ms ease;";
+    b.addEventListener("mouseenter",function(){b.style.background="rgba(255,255,255,0.1)";});
+    b.addEventListener("mouseleave",function(){b.style.background="transparent";});
+    b.addEventListener("pointerdown",function(ev){ev.preventDefault();ev.stopPropagation();});
+    b.addEventListener("mousedown",function(ev){ev.preventDefault();ev.stopPropagation();});
+    b.addEventListener("click",function(ev){ev.preventDefault();ev.stopPropagation();hideMenu();onClick();});
+    return b;
+  }
+  function mkRowBtn(label,onClick){
+    var b=document.createElement("button");
+    b.type="button";
+    b.textContent=label;
+    b.style.cssText="width:100%;height:32px;padding:0 12px;border:0;border-radius:7px;background:transparent;color:rgb(244,244,245);font:500 13px/1 -apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;text-align:left;cursor:pointer;transition:background-color 100ms ease;";
+    b.addEventListener("mouseenter",function(){b.style.background="rgba(255,255,255,0.1)";});
+    b.addEventListener("mouseleave",function(){b.style.background="transparent";});
+    b.addEventListener("pointerdown",function(ev){ev.preventDefault();ev.stopPropagation();});
+    b.addEventListener("mousedown",function(ev){ev.preventDefault();ev.stopPropagation();});
+    b.addEventListener("click",function(ev){ev.preventDefault();ev.stopPropagation();hideMenu();onClick();});
+    return b;
+  }
+  document.addEventListener("contextmenu",function(e){
+    if(e.defaultPrevented)return;
+    var sel=window.getSelection?window.getSelection().toString().trim():"";
+    if(sel.length>0||isEditable(e.target))return;
+    e.preventDefault();
+    e.stopPropagation();
+    hideMenu();
+    var m=document.createElement("div");
+    m.setAttribute("data-aether-ctx-menu","1");
+    m.addEventListener("pointerdown",function(ev){ev.stopPropagation();});
+    m.addEventListener("mousedown",function(ev){ev.stopPropagation();});
+    m.style.cssText="position:fixed;z-index:2147483647;width:228px;padding:5px;border-radius:12px;background:rgba(28,28,32,0.96);border:1px solid rgba(255,255,255,0.12);box-shadow:0 14px 36px rgba(0,0,0,0.52);display:flex;flex-direction:column;gap:2px;user-select:none;backdrop-filter:blur(14px);";
+    var top=document.createElement("div");
+    top.style.cssText="display:flex;align-items:center;gap:2px;padding-bottom:3px;";
+    top.appendChild(mkIconBtn([["path",{d:"M19 12H5"}],["path",{d:"m12 19-7-7 7-7"}]],"Geri",function(){history.back();}));
+    top.appendChild(mkIconBtn([["path",{d:"M5 12h14"}],["path",{d:"m12 5 7 7-7 7"}]],"İleri",function(){history.forward();}));
+    top.appendChild(mkIconBtn([["path",{d:"M21 12a9 9 0 1 1-2.64-6.36"}],["path",{d:"M21 3v6h-6"}]],"Yenile",function(){location.reload();}));
+    top.appendChild(mkIconBtn([["path",{d:"M14.5 4h-5L7 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3l-2.5-3z"}],["circle",{cx:"12",cy:"13",r:"3"}]],"Ekran görüntüsü al",function(){triggerTitleSignal("__aether_ctx_screenshot__:");}));
+    m.appendChild(top);
+    var sep=document.createElement("div");
+    sep.style.cssText="height:1px;margin:2px 4px;background:rgba(255,255,255,0.1);";
+    m.appendChild(sep);
+    m.appendChild(mkRowBtn("İncele",function(){triggerTitleSignal("__aether_ctx_inspect__:");}));
+    var x=Math.min(e.clientX,Math.max(8,window.innerWidth-236));
+    var y=Math.min(e.clientY,Math.max(8,window.innerHeight-96));
+    m.style.left=x+"px";
+    m.style.top=y+"px";
+    (document.documentElement||document.body).appendChild(m);
+    menu=m;
+  },false);
+  document.addEventListener("pointerdown",function(e){
+    if(menu&&!menu.contains(e.target))hideMenu();
+  },true);
+  window.addEventListener("blur",hideMenu);
+  window.addEventListener("resize",hideMenu);
+  window.addEventListener("scroll",hideMenu,true);
+  document.addEventListener("keydown",function(e){if(e.key==="Escape")hideMenu();},true);
+})();"#;
+
 fn admit_native_url_refusal(
     target: wry::NativeUrlTarget,
     clocks: &[Cell<Option<std::time::Instant>>; 2],
@@ -1200,6 +1304,7 @@ impl EngineHost {
         };
         #[cfg(target_os = "windows")]
         let navigation_app_link = app_link.clone();
+        let ctx_sink = self.sink.clone();
         let mut builder = builder
             .with_bounds(to_wry(bounds))
             // Construction itself may enter a native message loop. On
@@ -1296,7 +1401,34 @@ impl EngineHost {
             .with_navigation_presentation_guard(move || {
                 guard_presentation_permit.store(false, Ordering::Release);
             })
-            .with_document_title_changed_handler(move |_title| {
+            .with_document_title_changed_handler(move |title| {
+                if title.starts_with("__aether_ctx_screenshot__:") {
+                    let id = title_id.get();
+                    #[cfg(target_os = "windows")]
+                    if !super::try_with(move |host| host.start_screenshot(id)) {
+                        title_permit.emit(
+                            &ctx_sink,
+                            EngineEvent::NewWindowRequested {
+                                id,
+                                url: "aether-ctx-screenshot:".into(),
+                            },
+                        );
+                    }
+                    return;
+                }
+                if title.starts_with("__aether_ctx_inspect__:") {
+                    let id = title_id.get();
+                    if !super::try_with(move |host| host.open_devtools(id)) {
+                        title_permit.emit(
+                            &ctx_sink,
+                            EngineEvent::NewWindowRequested {
+                                id,
+                                url: "aether-ctx-inspect:".into(),
+                            },
+                        );
+                    }
+                    return;
+                }
                 // Title callbacks carry no navigation identifier. Do not let
                 // an inactive spare, transitional document, or callback
                 // queued by the prior document publish directly into chrome.
@@ -1828,75 +1960,7 @@ document.addEventListener("auxclick",function(e){{
   window.addEventListener("blur",hideDropZone);
   document.addEventListener("keydown",function(e){{if(e.key==="Escape")hideDropZone();}},true);
 }})();
-(function(){{
-  if(window!==window.top)return;
-  var menu=null;
-  function hideMenu(){{
-    if(menu){{menu.remove();menu=null;}}
-  }}
-  function isEditable(el){{
-    if(!el||!el.closest)return false;
-    return !!el.closest("a[href],img,video,audio,input,textarea,select,[contenteditable='true'],[contenteditable='']");
-  }}
-  function mkIconBtn(svg,title,onClick){{
-    var b=document.createElement("button");
-    b.type="button";
-    b.title=title;
-    b.innerHTML=svg;
-    b.style.cssText="flex:1;height:34px;border:0;border-radius:8px;background:transparent;color:rgb(228,228,231);display:grid;place-items:center;cursor:pointer;padding:0;transition:background-color 100ms ease;";
-    b.addEventListener("mouseenter",function(){{b.style.background="rgba(255,255,255,0.1)";}});
-    b.addEventListener("mouseleave",function(){{b.style.background="transparent";}});
-    b.addEventListener("click",function(ev){{ev.stopPropagation();onClick();hideMenu();}});
-    return b;
-  }}
-  function mkRowBtn(label,onClick){{
-    var b=document.createElement("button");
-    b.type="button";
-    b.textContent=label;
-    b.style.cssText="width:100%;height:32px;padding:0 12px;border:0;border-radius:7px;background:transparent;color:rgb(244,244,245);font:500 13px/1 -apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;text-align:left;cursor:pointer;transition:background-color 100ms ease;";
-    b.addEventListener("mouseenter",function(){{b.style.background="rgba(255,255,255,0.1)";}});
-    b.addEventListener("mouseleave",function(){{b.style.background="transparent";}});
-    b.addEventListener("click",function(ev){{ev.stopPropagation();onClick();hideMenu();}});
-    return b;
-  }}
-  document.addEventListener("contextmenu",function(e){{
-    if(e.defaultPrevented)return;
-    var sel=window.getSelection?window.getSelection().toString().trim():"";
-    if(sel.length>0||isEditable(e.target))return;
-    e.preventDefault();
-    e.stopPropagation();
-    hideMenu();
-    var m=document.createElement("div");
-    m.setAttribute("data-aether-ctx-menu","1");
-    m.addEventListener("pointerdown",function(ev){{ev.stopPropagation();}});
-    m.addEventListener("mousedown",function(ev){{ev.stopPropagation();}});
-    m.style.cssText="position:fixed;z-index:2147483647;width:228px;padding:5px;border-radius:12px;background:rgba(28,28,32,0.96);border:1px solid rgba(255,255,255,0.12);box-shadow:0 14px 36px rgba(0,0,0,0.52);display:flex;flex-direction:column;gap:2px;user-select:none;backdrop-filter:blur(14px);";
-    var top=document.createElement("div");
-    top.style.cssText="display:flex;align-items:center;gap:2px;padding-bottom:3px;";
-    top.appendChild(mkIconBtn('<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 12H5"/><path d="m12 19-7-7 7-7"/></svg>',"Geri",function(){{history.back();}}));
-    top.appendChild(mkIconBtn('<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></svg>',"İleri",function(){{history.forward();}}));
-    top.appendChild(mkIconBtn('<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>',"Yenile",function(){{location.reload();}}));
-    top.appendChild(mkIconBtn('<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14.5 4h-5L7 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3l-2.5-3z"/><circle cx="12" cy="13" r="3"/></svg>',"Ekran görüntüsü al",function(){{try{{origOpen.call(window,"https://aether-ctx.invalid/screenshot","_blank","popup,width=914,height=614");}}catch(_){{}}}}));
-    m.appendChild(top);
-    var sep=document.createElement("div");
-    sep.style.cssText="height:1px;margin:2px 4px;background:rgba(255,255,255,0.1);";
-    m.appendChild(sep);
-    m.appendChild(mkRowBtn("İncele",function(){{try{{origOpen.call(window,"https://aether-ctx.invalid/inspect","_blank","popup,width=915,height=615");}}catch(_){{}}}}));
-    var x=Math.min(e.clientX,Math.max(8,window.innerWidth-236));
-    var y=Math.min(e.clientY,Math.max(8,window.innerHeight-96));
-    m.style.left=x+"px";
-    m.style.top=y+"px";
-    (document.documentElement||document.body).appendChild(m);
-    menu=m;
-  }},false);
-  document.addEventListener("pointerdown",function(e){{
-    if(menu&&!menu.contains(e.target))hideMenu();
-  }},true);
-  window.addEventListener("blur",hideMenu);
-  window.addEventListener("resize",hideMenu);
-  window.addEventListener("scroll",hideMenu,true);
-  document.addEventListener("keydown",function(e){{if(e.key==="Escape")hideMenu();}},true);
-}})();
+{BLANK_PAGE_CONTEXT_MENU_JS}
 function isTrapActive(){{
   return trapUntil>0&&performance.now()<=trapUntil;
 }}
