@@ -478,15 +478,15 @@ impl Shell {
                     return;
                 }
                 if url == "aether-ctx-favorite:" {
-                    let _ = self.operation_set_tab_essential(source, true, None);
+                    let _ = self.operation_set_tab_essential(id, true, None);
                     return;
                 }
                 if url == "aether-ctx-screenshot:" {
-                    let _ = self.engine.start_screenshot(source);
+                    let _ = self.engine.start_screenshot(id);
                     return;
                 }
                 if url == "aether-ctx-inspect:" {
-                    let _ = self.engine.open_devtools(source);
+                    let _ = self.engine.open_devtools(id);
                     return;
                 }
                 if let Some(glance_url) = url.strip_prefix("aether-glance:") {

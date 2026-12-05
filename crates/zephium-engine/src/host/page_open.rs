@@ -13,7 +13,7 @@ use zephium_core::ports::engine::EngineEvent;
 #[cfg(target_os = "windows")]
 mod windows_save;
 #[cfg(target_os = "windows")]
-mod windows_screenshot;
+pub(super) mod windows_screenshot;
 #[cfg(target_os = "windows")]
 pub(super) use windows_save::ResourceSave;
 
