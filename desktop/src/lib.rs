@@ -4591,9 +4591,9 @@ fn execute_tab_menu_action(
         before: None,
     };
     match action {
-        "groupNew" => dispatch_operation(app, &shell, Command::RunCommand(format!("tab.groupNew={id}"))),
-        "groupAddLast" => dispatch_operation(app, &shell, Command::RunCommand(format!("tab.groupAddLast={id}"))),
-        "ungroup" => dispatch_operation(app, &shell, Command::RunCommand(format!("tab.ungroup={id}"))),
+        "groupNew" => dispatch_operation(app, &shell, Command::Run(format!("tab.groupNew={id}"))),
+        "groupAddLast" => dispatch_operation(app, &shell, Command::Run(format!("tab.groupAddLast={id}"))),
+        "ungroup" => dispatch_operation(app, &shell, Command::Run(format!("tab.ungroup={id}"))),
         "reload" => dispatch_operation(app, &shell, Command::Reload(id)),
         "close" => dispatch_operation(app, &shell, Command::Close(id)),
         "duplicate" => dispatch_operation(app, &shell, tab_action(TabAction::Duplicate)),
@@ -7085,9 +7085,9 @@ fn build_tab_menu(
     let close = item(7, "Close Tab", true)?;
     let others = item(8, "Close Other Tabs", context.others)?;
     let below = item(9, "Close Tabs Below", context.below)?;
-    let group_new = MenuItem::with_id(handle, "tabmenu.groupNew", "Yeni Gruba Ekle", true, None::<&str>)?;
-    let group_add_last = MenuItem::with_id(handle, "tabmenu.groupAddLast", "Son Gruba Ekle", true, None::<&str>)?;
-    let ungroup = MenuItem::with_id(handle, "tabmenu.ungroup", "Gruptan Çıkar", true, None::<&str>)?;
+    let group_new = MenuItemBuilder::with_id("tabmenu.groupNew", "Yeni Gruba Ekle").build(handle)?;
+    let group_add_last = MenuItemBuilder::with_id("tabmenu.groupAddLast", "Son Gruba Ekle").build(handle)?;
+    let ungroup = MenuItemBuilder::with_id("tabmenu.ungroup", "Gruptan Çıkar").build(handle)?;
     let move_to = spaces::tab_menu_section(handle, &format!("tabmenu.{}", spaces::TAB_MENU_MOVE))?;
     let mut items: Vec<&dyn tauri::menu::IsMenuItem<tauri::Wry>> = vec![
         &reload,
