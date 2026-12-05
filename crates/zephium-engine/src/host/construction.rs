@@ -1534,11 +1534,6 @@ impl EngineHost {
                         .size
                         .is_some_and(|s| (s.width - 914.0).abs() < 2.0 && (s.height - 614.0).abs() < 2.0)
                 {
-                    #[cfg(target_os = "windows")]
-                    super::page_open::windows_screenshot::start_screenshot_overlay(
-                        features.opener.webview.clone(),
-                    );
-                    #[cfg(not(target_os = "windows"))]
                     permit.emit(
                         &popup_sink,
                         EngineEvent::NewWindowRequested {
