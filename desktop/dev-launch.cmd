@@ -1,0 +1,6 @@
+@echo off
+powershell -NoProfile -Command "Get-NetTCPConnection -LocalPort 1420 -ErrorAction SilentlyContinue | ForEach-Object { Stop-Process -Id $_.OwningProcess -Force -ErrorAction SilentlyContinue }; Get-Process -Name 'aether-dev','zephium-desktop' -ErrorAction SilentlyContinue | Where-Object { $_.Path -like '*zephium-custom*' } | Stop-Process -Force -ErrorAction SilentlyContinue; Remove-Item \"$env:APPDATA\app.aether.dev\.startup-recovery\" -Force -ErrorAction SilentlyContinue; $src='C:\Users\ontur\.gemini\antigravity\scratch\zephium-custom\target\debug\zephium-desktop.exe'; $dst='C:\Users\ontur\.gemini\antigravity\scratch\zephium-custom\target\debug\aether-dev.exe'; if ((Test-Path $src) -and (-not (Test-Path $dst) -or (Get-Item $src).LastWriteTime -gt (Get-Item $dst).LastWriteTime)) { Copy-Item $src $dst -Force }"
+start "" /min cmd /c "cd /d C:\Users\ontur\.gemini\antigravity\scratch\zephium-custom\frame && pnpm exec vite preview --host 127.0.0.1 --port 1420 --strictPort"
+powershell -NoProfile -Command "Start-Sleep -Seconds 2"
+cd /d "C:\Users\ontur\.gemini\antigravity\scratch\zephium-custom\desktop"
+start "" "C:\Users\ontur\.gemini\antigravity\scratch\zephium-custom\target\debug\aether-dev.exe"

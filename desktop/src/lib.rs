@@ -7531,6 +7531,8 @@ fn finish_browser_setup(
             }
         })
         .build()?;
+    #[cfg(debug_assertions)]
+    let _ = window.set_title("Aether Dev");
     #[cfg(any(target_os = "macos", target_os = "windows"))]
     window_frame::install(
         &window,
@@ -8689,6 +8691,12 @@ fn finish_browser_setup(
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    #[cfg(all(target_os = "windows", debug_assertions))]
+    unsafe {
+        let _ = windows::Win32::UI::Shell::SetCurrentProcessExplicitAppUserModelID(
+            windows::core::w!("app.aether.dev"),
+        );
+    }
     if cfg!(all(unix, not(target_os = "macos"))) {
         diagnostic!(
             "Zephium isn't available on Linux yet. We're working on it; follow https://zephium.app for news."
@@ -8699,7 +8707,15 @@ pub fn run() {
     blocker_bench::refuse_bad_arguments();
     install_async_runtime();
     APP_STARTED.get_or_init(std::time::Instant::now);
-    let context = tauri::generate_context!();
+    let mut context = tauri::generate_context!();
+    #[cfg(debug_assertions)]
+    {
+        context.config_mut().identifier = "app.aether.dev".to_string();
+        context.config_mut().product_name = Some("Aether Dev".to_string());
+        if let Some(main_win) = context.config_mut().app.windows.first_mut() {
+            main_win.title = "Aether Dev".to_string();
+        }
+    }
     focus_alerts::claim_identity(&context.config().identifier);
     #[cfg(target_os = "windows")]
     default_browser::windows::claim(
