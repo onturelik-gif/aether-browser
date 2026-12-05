@@ -477,6 +477,18 @@ impl Shell {
                     (self.emit)(Projection::UiCommand(format!("linkDrag.end={drag_url}")));
                     return;
                 }
+                if url == "aether-ctx-favorite:" {
+                    let _ = self.operation_set_tab_essential(source, true, None);
+                    return;
+                }
+                if url == "aether-ctx-screenshot:" {
+                    let _ = self.engine.start_screenshot(source);
+                    return;
+                }
+                if url == "aether-ctx-inspect:" {
+                    let _ = self.engine.open_devtools(source);
+                    return;
+                }
                 if let Some(glance_url) = url.strip_prefix("aether-glance:") {
                     self.open_glance(id, glance_url);
                 } else {

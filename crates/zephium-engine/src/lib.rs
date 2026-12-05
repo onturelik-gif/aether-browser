@@ -3834,6 +3834,11 @@ impl Engine for WebviewEngine {
         self.run_for_active_item(id, move |h| h.open_devtools(id))
     }
 
+    #[cfg(target_os = "windows")]
+    fn start_screenshot(&self, id: ItemId) -> NativeDispatch {
+        self.run_for_active_item(id, move |h| h.start_screenshot(id))
+    }
+
     fn open_external_app(&self, url: &str) -> NativeDispatch {
         if zephium_core::navigation::external_app_link(url).is_none() {
             return NativeDispatch::Rejected;

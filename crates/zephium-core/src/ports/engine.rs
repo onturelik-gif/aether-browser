@@ -1099,6 +1099,9 @@ pub trait Engine {
     fn open_devtools(&self, _id: ItemId) -> NativeDispatch {
         NativeDispatch::Rejected
     }
+    fn start_screenshot(&self, _id: ItemId) -> NativeDispatch {
+        NativeDispatch::Rejected
+    }
     /// Hands an application link the person allowed to the system.
     fn open_external_app(&self, _url: &str) -> NativeDispatch {
         NativeDispatch::Rejected

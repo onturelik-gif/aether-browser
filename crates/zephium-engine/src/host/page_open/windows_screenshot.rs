@@ -500,7 +500,7 @@ fn crop_and_finish_in_page(
     };
 }
 
-fn start_screenshot_overlay(core: ICoreWebView2) {
+pub(in crate::host) fn start_screenshot_overlay(core: ICoreWebView2) {
     let params = serde_json::json!({
         "expression": SCREENSHOT_OVERLAY_JS,
         "awaitPromise": true,
