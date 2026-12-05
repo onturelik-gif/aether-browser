@@ -1130,6 +1130,94 @@ impl Shell {
             let fx = keep_id.map_or_else(Vec::new, |target| self.focus_tab(target));
             return mutation_result(self.commit(fx));
         }
+        if let Some(arg) = id.strip_prefix("tab.groupNew=") {
+            let Some(tab_id) = ItemId::parse(arg.trim()) else {
+                return operation_result(OperationOutcome::Rejected, OperationReason::InvalidInput);
+            };
+            let Some((profile, space)) = self.windows.focused().map(|w| (w.profile, w.space)) else {
+                return operation_result(OperationOutcome::Rejected, OperationReason::NoFocusedWindow);
+            };
+            if !self.item_in_scope(tab_id, profile, space) {
+                return operation_result(OperationOutcome::Rejected, OperationReason::InvalidScope);
+            }
+            let Some(placement) = self.items.get(tab_id).map(|item| item.placement) else {
+                return operation_result(OperationOutcome::Rejected, OperationReason::InvalidScope);
+            };
+            let folder_id = ItemId::generate();
+            if !self
+                .items
+                .insert_folder(folder_id, placement, "Grup".into())
+            {
+                return operation_result(OperationOutcome::Rejected, OperationReason::InvalidScope);
+            }
+            if !self.items.move_tab_to_folder(tab_id, folder_id) {
+                return operation_result(OperationOutcome::Rejected, OperationReason::InvalidScope);
+            }
+            self.schedule_persist();
+            return mutation_result(self.commit(Vec::new()));
+        }
+        if let Some(arg) = id.strip_prefix("tab.groupAddLast=") {
+            let Some(tab_id) = ItemId::parse(arg.trim()) else {
+                return operation_result(OperationOutcome::Rejected, OperationReason::InvalidInput);
+            };
+            let Some((profile, space)) = self.windows.focused().map(|w| (w.profile, w.space)) else {
+                return operation_result(OperationOutcome::Rejected, OperationReason::NoFocusedWindow);
+            };
+            if !self.item_in_scope(tab_id, profile, space) {
+                return operation_result(OperationOutcome::Rejected, OperationReason::InvalidScope);
+            }
+            let Some(placement) = self.items.get(tab_id).map(|item| item.placement) else {
+                return operation_result(OperationOutcome::Rejected, OperationReason::InvalidScope);
+            };
+            let last_folder = self
+                .items
+                .roots(placement)
+                .iter()
+                .rev()
+                .copied()
+                .find(|root| {
+                    self.items
+                        .get(*root)
+                        .is_some_and(|item| matches!(item.kind, zephium_core::item::ItemKind::Folder { .. }))
+                });
+            let folder_id = match last_folder {
+                Some(id) => id,
+                None => {
+                    let new_folder = ItemId::generate();
+                    if !self
+                        .items
+                        .insert_folder(new_folder, placement, "Grup".into())
+                    {
+                        return operation_result(
+                            OperationOutcome::Rejected,
+                            OperationReason::InvalidScope,
+                        );
+                    }
+                    new_folder
+                }
+            };
+            if !self.items.move_tab_to_folder(tab_id, folder_id) {
+                return operation_result(OperationOutcome::Rejected, OperationReason::InvalidScope);
+            }
+            self.schedule_persist();
+            return mutation_result(self.commit(Vec::new()));
+        }
+        if let Some(arg) = id.strip_prefix("tab.ungroup=") {
+            let Some(tab_id) = ItemId::parse(arg.trim()) else {
+                return operation_result(OperationOutcome::Rejected, OperationReason::InvalidInput);
+            };
+            let Some((profile, space)) = self.windows.focused().map(|w| (w.profile, w.space)) else {
+                return operation_result(OperationOutcome::Rejected, OperationReason::NoFocusedWindow);
+            };
+            if !self.item_in_scope(tab_id, profile, space) {
+                return operation_result(OperationOutcome::Rejected, OperationReason::InvalidScope);
+            }
+            if !self.items.ungroup_tab(tab_id) {
+                return operation_result(OperationOutcome::NoOp, OperationReason::StateUnchanged);
+            }
+            self.schedule_persist();
+            return mutation_result(self.commit(Vec::new()));
+        }
         if let Some(arg) = id.strip_prefix("tab.openBg=") {
             let Some((before_part, raw_url)) = arg.split_once('|') else {
                 return operation_result(OperationOutcome::Rejected, OperationReason::InvalidInput);

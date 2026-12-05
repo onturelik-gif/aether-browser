@@ -4225,7 +4225,12 @@ fn execute_command_or(
         }
         return accepted_ui_operation();
     }
-    if id.starts_with("glance.open=") || id.starts_with("tab.openBg=") {
+    if id.starts_with("glance.open=")
+        || id.starts_with("tab.openBg=")
+        || id.starts_with("tab.groupNew=")
+        || id.starts_with("tab.groupAddLast=")
+        || id.starts_with("tab.ungroup=")
+    {
         return shell();
     }
     if let Some(arg) = id.strip_prefix("tab.detach=") {
@@ -4586,6 +4591,9 @@ fn execute_tab_menu_action(
         before: None,
     };
     match action {
+        "groupNew" => dispatch_operation(app, &shell, Command::RunCommand(format!("tab.groupNew={id}"))),
+        "groupAddLast" => dispatch_operation(app, &shell, Command::RunCommand(format!("tab.groupAddLast={id}"))),
+        "ungroup" => dispatch_operation(app, &shell, Command::RunCommand(format!("tab.ungroup={id}"))),
         "reload" => dispatch_operation(app, &shell, Command::Reload(id)),
         "close" => dispatch_operation(app, &shell, Command::Close(id)),
         "duplicate" => dispatch_operation(app, &shell, tab_action(TabAction::Duplicate)),
@@ -7077,6 +7085,9 @@ fn build_tab_menu(
     let close = item(7, "Close Tab", true)?;
     let others = item(8, "Close Other Tabs", context.others)?;
     let below = item(9, "Close Tabs Below", context.below)?;
+    let group_new = MenuItem::with_id(handle, "tabmenu.groupNew", "Yeni Gruba Ekle", true, None::<&str>)?;
+    let group_add_last = MenuItem::with_id(handle, "tabmenu.groupAddLast", "Son Gruba Ekle", true, None::<&str>)?;
+    let ungroup = MenuItem::with_id(handle, "tabmenu.ungroup", "Gruptan Çıkar", true, None::<&str>)?;
     let move_to = spaces::tab_menu_section(handle, &format!("tabmenu.{}", spaces::TAB_MENU_MOVE))?;
     let mut items: Vec<&dyn tauri::menu::IsMenuItem<tauri::Wry>> = vec![
         &reload,
@@ -7087,6 +7098,9 @@ fn build_tab_menu(
         &first,
         &keep,
         &split,
+        &group_new,
+        &group_add_last,
+        &ungroup,
     ];
     if let Some(move_to) = &move_to {
         items.push(move_to);
