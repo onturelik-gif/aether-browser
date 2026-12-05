@@ -2031,18 +2031,22 @@ impl Hub {
         let composer_erased = super::work_composer::retain_scopes(&tx, &state)?;
         let vault_profile_id: Option<String> = tx
             .query_row(
-                "SELECT value FROM app_setting WHERE key = 'vault.profile-id'",
+                "SELECT value FROM settings WHERE key = 'vault.profile-id'",
                 [],
                 |r| r.get(0),
             )
-            .optional()?;
+            .optional()
+            .ok()
+            .flatten();
         let return_profile_id: Option<String> = tx
             .query_row(
-                "SELECT value FROM app_setting WHERE key = 'vault.return-profile-id'",
+                "SELECT value FROM settings WHERE key = 'vault.return-profile-id'",
                 [],
                 |r| r.get(0),
             )
-            .optional()?;
+            .optional()
+            .ok()
+            .flatten();
         let is_vault = |pid: ProfileId| {
             vault_profile_id.as_deref() == Some(pid.to_string().as_str())
                 || state

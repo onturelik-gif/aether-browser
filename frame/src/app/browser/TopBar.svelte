@@ -89,6 +89,39 @@
   let tabDropBefore = $state<string | null>(null);
   let tabDropAtEnd = $state(false);
   let groupDragKey = $state<string | null>(null);
+  let canScrollLeft = $state(false);
+  let canScrollRight = $state(false);
+
+  function updateTabStripScroll() {
+    if (!tabStripEl) {
+      canScrollLeft = false;
+      canScrollRight = false;
+      return;
+    }
+    const max = tabStripEl.scrollWidth - tabStripEl.clientWidth;
+    canScrollLeft = tabStripEl.scrollLeft > 2;
+    canScrollRight = max > 2 && tabStripEl.scrollLeft < max - 2;
+  }
+
+  function scrollTabStripBy(delta: number) {
+    tabStripEl?.scrollBy({ left: delta, behavior: "smooth" });
+  }
+
+  $effect(() => {
+    void displayUnits.length;
+    if (!tabStripEl) return;
+    updateTabStripScroll();
+    const ro = new ResizeObserver(() => updateTabStripScroll());
+    ro.observe(tabStripEl);
+    return () => ro.disconnect();
+  });
+
+  $effect(() => {
+    const id = activeId;
+    if (!id || !tabStripEl) return;
+    const el = tabStripEl.querySelector<HTMLElement>(`[data-topbar-tab="${id}"]`);
+    el?.scrollIntoView({ inline: "nearest", block: "nearest" });
+  });
 
   function computeTabDrop(clientX: number, excludeIds: Set<string>): { before: string | null; atEnd: boolean } {
     if (!tabStripEl) return { before: null, atEnd: false };
@@ -260,6 +293,23 @@
       tabDropBefore = null;
       tabDropAtEnd = false;
     }
+    if (!stripRect || !tabStripEl) return;
+    const edge = 36;
+    const dir =
+      g.x < stripRect.left + edge ? -1 : g.x > stripRect.right - edge ? 1 : 0;
+    if (dir === 0) return;
+    let raf = 0;
+    const tick = () => {
+      if (!tabStripEl || !drag.ghost) return;
+      tabStripEl.scrollLeft += dir * 10;
+      updateTabStripScroll();
+      const target = computeTabDrop(drag.ghost.x, new Set([drag.ghost.id]));
+      tabDropBefore = target.before;
+      tabDropAtEnd = target.atEnd;
+      raf = requestAnimationFrame(tick);
+    };
+    raf = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(raf);
   });
 
   $effect(() => () => drag.abandon());
@@ -880,12 +930,34 @@
         <span class="topbar-space-name">{inVault ? "Özel Alan" : activeSpace.name}</span>
       </button>
     {/if}
+    {#if canScrollLeft}
+      <button
+        type="button"
+        class="topbar-strip-scroll"
+        aria-label="Sekmeleri sola kaydır"
+        title="Sekmeleri sola kaydır"
+        onclick={() => scrollTabStripBy(-220)}
+      >
+        <Icon icon={ArrowLeft01Icon} size={13} strokeWidth={2} />
+      </button>
+    {/if}
     <div
       bind:this={tabStripEl}
       class="topbar-tab-strip"
       role="tablist"
       aria-label="Sekmeler"
       data-drop-end={tabDropAtEnd || undefined}
+      onscroll={updateTabStripScroll}
+      onwheel={(e) => {
+        if (!tabStripEl) return;
+        const max = tabStripEl.scrollWidth - tabStripEl.clientWidth;
+        if (max <= 2) return;
+        const delta = Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY;
+        if (delta !== 0) {
+          tabStripEl.scrollLeft += delta;
+          e.preventDefault();
+        }
+      }}
     >
       {#each displayUnits as unit (unit.key)}
         {#if unit.kind === "folder"}
@@ -1034,6 +1106,17 @@
         {/if}
       {/each}
     </div>
+    {#if canScrollRight}
+      <button
+        type="button"
+        class="topbar-strip-scroll"
+        aria-label="Sekmeleri sağa kaydır"
+        title="Sekmeleri sağa kaydır"
+        onclick={() => scrollTabStripBy(220)}
+      >
+        <Icon icon={ArrowRight01Icon} size={13} strokeWidth={2} />
+      </button>
+    {/if}
     <button
       type="button"
       class="topbar-newtab"
@@ -1601,8 +1684,29 @@
     flex: 0 1 auto;
     min-width: 0;
     max-width: 100%;
-    overflow: hidden;
+    overflow-x: auto;
+    overflow-y: hidden;
     scrollbar-width: none;
+  }
+
+  .topbar-strip-scroll {
+    display: grid;
+    place-items: center;
+    flex: none;
+    width: 22px;
+    height: 26px;
+    padding: 0;
+    border: 0;
+    border-radius: 7px;
+    background: rgba(255, 255, 255, 0.06);
+    color: var(--color-muted);
+    cursor: pointer;
+    transition: background-color 120ms ease, color 120ms ease;
+  }
+
+  .topbar-strip-scroll:hover {
+    background: rgba(255, 255, 255, 0.14);
+    color: var(--color-text);
   }
 
   .topbar-tab-strip::-webkit-scrollbar {

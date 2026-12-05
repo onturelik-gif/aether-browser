@@ -81,7 +81,7 @@ impl Shell {
             return;
         }
         let (space, active, splits) = self.persisted_scope();
-        let state = session::snapshot_with_recently_closed(
+        let mut state = session::snapshot_with_recently_closed(
             &self.profiles,
             &self.spaces,
             &self.items,
@@ -90,6 +90,52 @@ impl Shell {
             splits,
             &self.recently_closed,
         );
+        let vault_profile_id = self
+            .store
+            .app_setting("vault.profile-id")
+            .and_then(|raw| ProfileId::parse(&raw));
+        let is_vault = |pid: ProfileId| {
+            vault_profile_id == Some(pid)
+                || self
+                    .profiles
+                    .get(pid)
+                    .is_some_and(|p| p.name == "Özel Alan")
+        };
+        let vault_spaces: std::collections::HashSet<SpaceId> = state
+            .spaces
+            .iter()
+            .filter(|sp| is_vault(sp.profile))
+            .map(|sp| sp.id)
+            .collect();
+        if !vault_spaces.is_empty() {
+            state.items.retain(|item| match item.placement {
+                Placement::Space { space, .. } => !vault_spaces.contains(&space),
+            });
+            state
+                .recently_closed
+                .retain(|closed| !is_vault(closed.profile));
+            if state
+                .active_space
+                .is_some_and(|sp| vault_spaces.contains(&sp))
+            {
+                let normal_profile = self
+                    .store
+                    .app_setting("vault.return-profile-id")
+                    .and_then(|raw| ProfileId::parse(&raw))
+                    .filter(|pid| !is_vault(*pid) && self.profiles.get(*pid).is_some())
+                    .or_else(|| {
+                        self.profiles
+                            .default_profile()
+                            .filter(|pid| !is_vault(*pid))
+                    });
+                state.active_space = normal_profile.and_then(|pid| {
+                    self.remembered_space(pid)
+                        .or_else(|| self.spaces.first_for(pid))
+                });
+                state.active_item = None;
+                state.splits = None;
+            }
+        }
         self.store.save_session(state);
     }
 }
