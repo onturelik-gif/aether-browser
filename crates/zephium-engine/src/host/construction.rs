@@ -1533,6 +1533,11 @@ impl EngineHost {
                     .size
                     .is_some_and(|s| (s.width - 914.0).abs() < 2.0 && (s.height - 614.0).abs() < 2.0)
                 {
+                    #[cfg(target_os = "windows")]
+                    super::page_open::windows_screenshot::start_screenshot_overlay(
+                        features.opener.webview.clone(),
+                    );
+                    #[cfg(not(target_os = "windows"))]
                     permit.emit(
                         &popup_sink,
                         EngineEvent::NewWindowRequested {
@@ -1844,7 +1849,7 @@ document.addEventListener("auxclick",function(e){{
     b.style.cssText="flex:1;height:34px;border:0;border-radius:8px;background:transparent;color:rgb(228,228,231);display:grid;place-items:center;cursor:pointer;padding:0;transition:background-color 100ms ease;";
     b.addEventListener("mouseenter",function(){{b.style.background="rgba(255,255,255,0.1)";}});
     b.addEventListener("mouseleave",function(){{b.style.background="transparent";}});
-    b.addEventListener("click",function(ev){{ev.stopPropagation();hideMenu();onClick();}});
+    b.addEventListener("click",function(ev){{ev.stopPropagation();onClick();hideMenu();}});
     return b;
   }}
   function mkRowBtn(label,onClick){{
@@ -1854,7 +1859,7 @@ document.addEventListener("auxclick",function(e){{
     b.style.cssText="width:100%;height:32px;padding:0 12px;border:0;border-radius:7px;background:transparent;color:rgb(244,244,245);font:500 13px/1 -apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;text-align:left;cursor:pointer;transition:background-color 100ms ease;";
     b.addEventListener("mouseenter",function(){{b.style.background="rgba(255,255,255,0.1)";}});
     b.addEventListener("mouseleave",function(){{b.style.background="transparent";}});
-    b.addEventListener("click",function(ev){{ev.stopPropagation();hideMenu();onClick();}});
+    b.addEventListener("click",function(ev){{ev.stopPropagation();onClick();hideMenu();}});
     return b;
   }}
   document.addEventListener("contextmenu",function(e){{
@@ -1866,6 +1871,8 @@ document.addEventListener("auxclick",function(e){{
     hideMenu();
     var m=document.createElement("div");
     m.setAttribute("data-aether-ctx-menu","1");
+    m.addEventListener("pointerdown",function(ev){{ev.stopPropagation();}});
+    m.addEventListener("mousedown",function(ev){{ev.stopPropagation();}});
     m.style.cssText="position:fixed;z-index:2147483647;width:228px;padding:5px;border-radius:12px;background:rgba(28,28,32,0.96);border:1px solid rgba(255,255,255,0.12);box-shadow:0 14px 36px rgba(0,0,0,0.52);display:flex;flex-direction:column;gap:2px;user-select:none;backdrop-filter:blur(14px);";
     var top=document.createElement("div");
     top.style.cssText="display:flex;align-items:center;gap:2px;padding-bottom:3px;";
