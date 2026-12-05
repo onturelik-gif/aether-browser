@@ -1130,6 +1130,74 @@ impl Shell {
             let fx = keep_id.map_or_else(Vec::new, |target| self.focus_tab(target));
             return mutation_result(self.commit(fx));
         }
+        if let Some(arg) = id.strip_prefix("tab.groupAdd=") {
+            let Some((tab_part, folder_part)) = arg.split_once(',') else {
+                return operation_result(OperationOutcome::Rejected, OperationReason::InvalidInput);
+            };
+            let (Some(tab_id), Some(folder_id)) =
+                (ItemId::parse(tab_part.trim()), ItemId::parse(folder_part.trim()))
+            else {
+                return operation_result(OperationOutcome::Rejected, OperationReason::InvalidInput);
+            };
+            let Some((profile, space)) = self.windows.focused().map(|w| (w.profile, w.space)) else {
+                return operation_result(OperationOutcome::Rejected, OperationReason::NoFocusedWindow);
+            };
+            if !self.item_in_scope(tab_id, profile, space)
+                || !self.item_in_scope(folder_id, profile, space)
+            {
+                return operation_result(OperationOutcome::Rejected, OperationReason::InvalidScope);
+            }
+            if !self.items.move_tab_to_folder(tab_id, folder_id) {
+                return operation_result(OperationOutcome::Rejected, OperationReason::InvalidScope);
+            }
+            self.schedule_persist();
+            return mutation_result(self.commit(Vec::new()));
+        }
+        if let Some(arg) = id.strip_prefix("tab.groupMove=") {
+            let Some((folder_part, before_part)) = arg.split_once(',') else {
+                return operation_result(OperationOutcome::Rejected, OperationReason::InvalidInput);
+            };
+            let Some(folder_id) = ItemId::parse(folder_part.trim()) else {
+                return operation_result(OperationOutcome::Rejected, OperationReason::InvalidInput);
+            };
+            let before_id = if before_part.trim().is_empty() {
+                None
+            } else {
+                ItemId::parse(before_part.trim())
+            };
+            let Some((profile, space)) = self.windows.focused().map(|w| (w.profile, w.space)) else {
+                return operation_result(OperationOutcome::Rejected, OperationReason::NoFocusedWindow);
+            };
+            if !self.item_in_scope(folder_id, profile, space) {
+                return operation_result(OperationOutcome::Rejected, OperationReason::InvalidScope);
+            }
+            let Some(placement) = self.items.get(folder_id).map(|item| item.placement) else {
+                return operation_result(OperationOutcome::Rejected, OperationReason::InvalidScope);
+            };
+            if !self.items.move_folder_to_root(folder_id, placement, before_id) {
+                return operation_result(OperationOutcome::Rejected, OperationReason::InvalidScope);
+            }
+            self.schedule_persist();
+            return mutation_result(self.commit(Vec::new()));
+        }
+        if let Some(arg) = id.strip_prefix("tab.groupClose=") {
+            let Some(folder_id) = ItemId::parse(arg.trim()) else {
+                return operation_result(OperationOutcome::Rejected, OperationReason::InvalidInput);
+            };
+            let Some((profile, space)) = self.windows.focused().map(|w| (w.profile, w.space)) else {
+                return operation_result(OperationOutcome::Rejected, OperationReason::NoFocusedWindow);
+            };
+            if !self.item_in_scope(folder_id, profile, space) {
+                return operation_result(OperationOutcome::Rejected, OperationReason::InvalidScope);
+            }
+            let children: Vec<ItemId> = self.items.children(folder_id).to_vec();
+            for child in children {
+                self.close(child);
+            }
+            let fx = self.items.remove(folder_id);
+            self.schedule_persist();
+            return mutation_result(self.commit(fx));
+        }
         if let Some(arg) = id.strip_prefix("tab.groupNew=") {
             let Some(tab_id) = ItemId::parse(arg.trim()) else {
                 return operation_result(OperationOutcome::Rejected, OperationReason::InvalidInput);

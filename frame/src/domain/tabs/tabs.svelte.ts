@@ -168,15 +168,17 @@ function tabMenuContext(id: string, mediaOnly = false): TabMenuContext {
     .map(tabOf)
     .filter((candidate) => candidate !== null);
   const at = open.indexOf(id);
+  const node = state.nodes.find((candidate) => tabOf(candidate) === id);
   return {
     page: (tab?.content ?? "web") === "web" && (tab?.url ?? null) !== null,
     can_split: canSplitWith(id),
-    essential: state.nodes.some((node) => tabOf(node) === id && node.section === "favorites"),
+    essential: state.nodes.some((candidate) => tabOf(candidate) === id && candidate.section === "favorites"),
     others: open.some((candidate) => candidate !== id),
     below: at >= 0 && at < open.length - 1,
     muted: tab?.audio?.muted ?? false,
     capture: tab?.capture?.navigation_id ?? null,
     media_only: mediaOnly,
+    grouped: Boolean(node?.parent_id),
   };
 }
 

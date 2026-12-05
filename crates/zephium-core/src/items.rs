@@ -316,6 +316,39 @@ impl Items {
         true
     }
 
+    /// Moves a root folder/tab group (along with its children) before `before` (or to end).
+    pub fn move_folder_to_root(
+        &mut self,
+        folder: ItemId,
+        placement: Placement,
+        before: Option<ItemId>,
+    ) -> bool {
+        let Some(item) = self
+            .items
+            .get(&folder)
+            .filter(|item| matches!(item.kind, ItemKind::Folder { .. }))
+        else {
+            return false;
+        };
+        if before == Some(folder) {
+            return item.placement == placement && item.parent.is_none();
+        }
+        let old_placement = item.placement;
+        if let Some(roots) = self.roots.get_mut(&old_placement) {
+            roots.retain(|entry| *entry != folder);
+        }
+        let target = self.roots.entry(placement).or_default();
+        let index = before
+            .and_then(|b| target.iter().position(|entry| *entry == b))
+            .unwrap_or(target.len());
+        target.insert(index, folder);
+        if let Some(item) = self.items.get_mut(&folder) {
+            item.parent = None;
+            item.placement = placement;
+        }
+        true
+    }
+
     /// Creates a new root folder/tab group at `placement`.
     pub fn insert_folder(&mut self, id: ItemId, placement: Placement, name: String) -> bool {
         self.insert(Item {
