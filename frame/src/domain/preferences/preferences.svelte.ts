@@ -60,6 +60,8 @@ const defaults = {
   "vault.pin-hash": "",
   "vault.return-profile-id": "",
   "vault.keep-tabs": "true",
+  "tabs.lineage": "",
+  "tabs.group-names": "",
   "ui.theme": "zephium",
   "ui.theme-custom": "",
   "ui.window-tint": "0",

@@ -390,16 +390,22 @@
     }
   });
 
-  const STORAGE_PREFIX = "aether.group.name:";
+  function parsedGroupNames(): Record<string, string> {
+    const raw = preferences.value("tabs.group-names");
+    if (!raw) return {};
+    try {
+      const parsed = JSON.parse(raw) as unknown;
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        return parsed as Record<string, string>;
+      }
+    } catch {}
+    return {};
+  }
 
   function groupLabel(key: string, fallback: string): string {
     void groupNameVersion;
-    if (typeof localStorage === "undefined") return fallback;
-    try {
-      return localStorage.getItem(STORAGE_PREFIX + key)?.trim() || fallback;
-    } catch {
-      return fallback;
-    }
+    const saved = parsedGroupNames()[key];
+    return typeof saved === "string" && saved.trim() ? saved.trim() : fallback;
   }
 
   let groupNameVersion = $state(0);
@@ -452,10 +458,12 @@
   function saveGroupRename() {
     if (!groupMenu) return;
     const trimmed = renameGroupDraft.trim();
-    try {
-      if (trimmed) localStorage.setItem(STORAGE_PREFIX + groupMenu.key, trimmed);
-      else localStorage.removeItem(STORAGE_PREFIX + groupMenu.key);
-    } catch {}
+    const map = { ...parsedGroupNames() };
+    if (trimmed) map[groupMenu.key] = trimmed;
+    else delete map[groupMenu.key];
+    const entries = Object.entries(map).slice(-128);
+    const serialized = entries.length > 0 ? JSON.stringify(Object.fromEntries(entries)) : "";
+    void preferences.set("tabs.group-names", serialized);
     groupNameVersion += 1;
     closeTopMenus();
   }

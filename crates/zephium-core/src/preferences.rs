@@ -57,6 +57,8 @@ pub const KEYS: &[&str] = &[
     "vault.pin-hash",
     "vault.return-profile-id",
     "vault.keep-tabs",
+    "tabs.lineage",
+    "tabs.group-names",
     "notice.seen-version",
     "notice.security-dismissed",
     "ui.theme",
@@ -293,6 +295,22 @@ pub fn value_allowed(key: &str, value: &str) -> bool {
             value.is_empty() || (value.len() == 64 && value.bytes().all(|b| b.is_ascii_hexdigit()))
         }
         "vault.keep-tabs" => matches!(value, "true" | "false"),
+        "tabs.lineage" => {
+            value.is_empty()
+                || (value.len() <= 32_768
+                    && value.starts_with('{')
+                    && value.ends_with('}')
+                    && serde_json::from_str::<std::collections::HashMap<String, String>>(value)
+                        .is_ok())
+        }
+        "tabs.group-names" => {
+            value.is_empty()
+                || (value.len() <= 16_384
+                    && value.starts_with('{')
+                    && value.ends_with('}')
+                    && serde_json::from_str::<std::collections::HashMap<String, String>>(value)
+                        .is_ok())
+        }
         // Native writes `pending` on a fresh install; chrome only ever
         // finishes it, or asks for it again to replay.
         "onboarding" => matches!(value, "pending" | "done"),

@@ -30,7 +30,7 @@
   import { chooseFromButtonMenu, ExtensionsSection, PinnedExtensions } from "$features/extensions";
   import { loadWebExtensionManager, StoreInstallRail } from "$features/webext";
   import { sidebarTree } from "$features/tabs";
-  import { recordTabLineage } from "$features/tabs/lib/tab-lineage.svelte";
+  import { hydrateTabLineage, recordTabLineage } from "$features/tabs/lib/tab-lineage.svelte";
   import { SidebarBody } from "$features/tabs";
   import { TabList } from "$features/tabs";
   import { TabRail } from "$features/tabs";
@@ -356,6 +356,10 @@
   $effect(() => {
     if (clearRequest.pending() && !untrack(() => ClearSiteData))
       void loadClearSiteData().then((module) => (ClearSiteData = module.default));
+  });
+
+  $effect(() => {
+    hydrateTabLineage(preferences.value("tabs.lineage"));
   });
 
   let handledCommand = 0;
