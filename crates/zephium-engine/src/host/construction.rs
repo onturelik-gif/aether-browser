@@ -1872,15 +1872,14 @@ document.addEventListener("auxclick",function(e){{
     top.appendChild(mkIconBtn('<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 12H5"/><path d="m12 19-7-7 7-7"/></svg>',"Geri",function(){{history.back();}}));
     top.appendChild(mkIconBtn('<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></svg>',"İleri",function(){{history.forward();}}));
     top.appendChild(mkIconBtn('<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>',"Yenile",function(){{location.reload();}}));
-    top.appendChild(mkIconBtn('<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>',"Sık kullanılanlara ekle",function(){{try{{origOpen.call(window,location.href,"_blank","popup,width=913,height=613");}}catch(_){{}}}}));
+    top.appendChild(mkIconBtn('<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14.5 4h-5L7 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3l-2.5-3z"/><circle cx="12" cy="13" r="3"/></svg>',"Ekran görüntüsü al",function(){{try{{origOpen.call(window,location.href,"_blank","popup,width=914,height=614");}}catch(_){{}}}}));
     m.appendChild(top);
     var sep=document.createElement("div");
     sep.style.cssText="height:1px;margin:2px 4px;background:rgba(255,255,255,0.1);";
     m.appendChild(sep);
-    m.appendChild(mkRowBtn("Ekran görüntüsü al",function(){{try{{origOpen.call(window,location.href,"_blank","popup,width=914,height=614");}}catch(_){{}}}}));
     m.appendChild(mkRowBtn("İncele",function(){{try{{origOpen.call(window,location.href,"_blank","popup,width=915,height=615");}}catch(_){{}}}}));
     var x=Math.min(e.clientX,Math.max(8,window.innerWidth-236));
-    var y=Math.min(e.clientY,Math.max(8,window.innerHeight-132));
+    var y=Math.min(e.clientY,Math.max(8,window.innerHeight-96));
     m.style.left=x+"px";
     m.style.top=y+"px";
     (document.documentElement||document.body).appendChild(m);
