@@ -4244,6 +4244,10 @@ fn execute_command_or(
         || id.starts_with("bookmark.")
         || id.starts_with("topbar.")
         || id.starts_with("split.closeSide=")
+        || id.starts_with("group.")
+        || id.starts_with("tab.groupNew=")
+        || id.starts_with("tab.groupAdd=")
+        || id.starts_with("tab.ungroup=")
     {
         return shell();
     }
