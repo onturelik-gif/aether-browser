@@ -40,6 +40,7 @@
   import { requestTab } from "$session/work-tab.svelte";
   import { expanded as sidebarWidth, expandBriefly } from "$session/sidebar-mode.svelte";
   import { uiCommands as ui } from "$domain/ui-commands";
+  import { profiles } from "$domain/profiles";
   import { untrack, type Component, type Snippet } from "svelte";
   import { clearRequest } from "$domain/site-data";
   import { BlockerShield, HidingBar, hideElements, toggleSiteProtection } from "$features/blocker";
@@ -370,7 +371,7 @@
     untrack(() => {
       if (command.id.startsWith("tab.lineage=")) {
         const [parentId, childId] = command.id.slice("tab.lineage=".length).split(":");
-        if (parentId && childId && !profiles.inPrivate() && !vault.inVault()) {
+        if (parentId && childId && !profiles.inPrivate()) {
           recordTabLineage(parentId, childId);
         }
       }

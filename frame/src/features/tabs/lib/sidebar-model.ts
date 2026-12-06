@@ -349,6 +349,7 @@ function decoratePersistedGroups(units: SidebarDisplayUnit[]): SidebarDisplayUni
     const collapsed = Boolean(unit.node.kind.collapsed);
     let count = 0;
     let firstIcon: TabView["icon"] = null;
+    let firstHost = "";
     let lastTabIndex = -1;
     for (let j = i + 1; j < output.length; j++) {
       const child = output[j]!;
@@ -356,6 +357,7 @@ function decoratePersistedGroups(units: SidebarDisplayUnit[]): SidebarDisplayUni
       if (child.kind === "tab") {
         count += 1;
         if (!firstIcon && child.tab.icon) firstIcon = child.tab.icon;
+        if (!firstHost) firstHost = siteGroupHost(child.tab.url) ?? "";
         output[j] = {
           ...child,
           groupColorIndex: colorIndex,
@@ -365,6 +367,7 @@ function decoratePersistedGroups(units: SidebarDisplayUnit[]): SidebarDisplayUni
       } else if (child.kind === "split") {
         count += child.tabs.length;
         if (!firstIcon && child.tabs[0]?.tab.icon) firstIcon = child.tabs[0].tab.icon;
+        if (!firstHost && child.tabs[0]) firstHost = siteGroupHost(child.tabs[0].tab.url) ?? "";
       }
     }
     if (lastTabIndex !== -1) {
@@ -376,7 +379,7 @@ function decoratePersistedGroups(units: SidebarDisplayUnit[]): SidebarDisplayUni
     output[i] = {
       ...unit,
       groupMeta: {
-        host: "",
+        host: firstHost,
         count,
         colorIndex,
         icon: firstIcon,

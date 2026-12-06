@@ -259,7 +259,7 @@ fn tab_groups_persist_metadata_order_membership_spaces_and_restore_without_reset
     ));
     assert!(shell.items.move_tab_to_folder(s2_t1, s2_group, None));
 
-    // 5. Create Özel Alan (vault) profile with a group and tab -> must NEVER persist.
+    // 5. Create Özel Alan (vault) profile with a group and tab -> preserved when vault.keep-tabs != "false".
     let vault_profile = ProfileId::generate();
     assert!(shell.profiles.insert(zephium_core::profiles::Profile {
         id: vault_profile,
@@ -282,7 +282,7 @@ fn tab_groups_persist_metadata_order_membership_spaces_and_restore_without_reset
     assert!(shell.items.insert_folder_at(
         vault_group,
         vault_today,
-        "Gizli Grup".into(),
+        "Özel Grup".into(),
         Some(4),
         true,
         None,
@@ -295,6 +295,42 @@ fn tab_groups_persist_metadata_order_membership_spaces_and_restore_without_reset
     ));
     assert!(shell.items.move_tab_to_folder(vault_tab, vault_group, None));
 
+    // 6. Create Incognito profile with a group and tab -> must NEVER persist.
+    let incognito_profile = ProfileId::generate();
+    assert!(shell.profiles.insert(zephium_core::profiles::Profile {
+        id: incognito_profile,
+        name: "Incognito".into(),
+        kind: zephium_core::profiles::ProfileKind::Incognito,
+    }));
+    let incognito_space = SpaceId::generate();
+    assert!(shell.spaces.insert(zephium_core::spaces::Space {
+        id: incognito_space,
+        profile: incognito_profile,
+        name: "Private".into(),
+        look: Default::default(),
+    }));
+    let incognito_today = Placement::Space {
+        space: incognito_space,
+        section: SpaceSection::Today,
+    };
+    let incognito_group = ItemId::generate();
+    let incognito_tab = ItemId::generate();
+    assert!(shell.items.insert_folder_at(
+        incognito_group,
+        incognito_today,
+        "Gizli".into(),
+        Some(2),
+        false,
+        None,
+    ));
+    assert!(shell.items.insert_unloaded_tab(
+        incognito_tab,
+        incognito_today,
+        url::Url::parse("https://incognito.example/").unwrap(),
+        "Incognito"
+    ));
+    assert!(shell.items.move_tab_to_folder(incognito_tab, incognito_group, None));
+
     // Simulate force-kill right after persist (no graceful shutdown).
     shell.persist();
     let saved_snapshot = store
@@ -304,10 +340,21 @@ fn tab_groups_persist_metadata_order_membership_spaces_and_restore_without_reset
         .clone()
         .expect("saved session snapshot");
 
-    // Verify Vault group and tab were NOT saved.
+    // Verify Vault group and tab ARE saved by default, while Incognito is NEVER saved.
     assert!(
-        !saved_snapshot.items.iter().any(|i| i.id == vault_group || i.id == vault_tab),
-        "Özel Alan groups and tabs must never be persisted"
+        saved_snapshot.items.iter().any(|i| i.id == vault_group),
+        "Özel Alan groups must be preserved when vault.keep-tabs is enabled"
+    );
+    assert!(
+        saved_snapshot.items.iter().any(|i| i.id == vault_tab),
+        "Özel Alan tabs must be preserved when vault.keep-tabs is enabled"
+    );
+    assert!(
+        !saved_snapshot
+            .items
+            .iter()
+            .any(|i| i.id == incognito_group || i.id == incognito_tab),
+        "Incognito groups and tabs must never be persisted"
     );
 
     // Verify JSON round-trip (same path as SQLite store).
@@ -373,9 +420,11 @@ fn tab_groups_persist_metadata_order_membership_spaces_and_restore_without_reset
     }
     assert_eq!(shell2.items.children(group_b), &[t3]);
 
-    // Verify Space 2 group is isolated in Space 2.
+    // Verify Space 2 group is isolated in Space 2, Vault is preserved, and Incognito is absent.
     assert_eq!(shell2.items.roots(today2), &[s2_group]);
     assert_eq!(shell2.items.children(s2_group), &[s2_t1]);
-    assert!(shell2.items.get(vault_group).is_none());
-    assert!(shell2.items.get(vault_tab).is_none());
+    assert_eq!(shell2.items.roots(vault_today), &[vault_group]);
+    assert_eq!(shell2.items.children(vault_group), &[vault_tab]);
+    assert!(shell2.items.get(incognito_group).is_none());
+    assert!(shell2.items.get(incognito_tab).is_none());
 }

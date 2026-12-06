@@ -984,23 +984,8 @@ impl Shell {
             space,
             section: SpaceSection::Today,
         };
-        if let Some(source_folder) = self
-            .items
-            .get(source)
-            .filter(|item| item.placement == placement)
-            .and_then(|item| item.parent)
-        {
-            let next_in_folder = {
-                let siblings = self.items.children(source_folder);
-                siblings
-                    .iter()
-                    .position(|entry| *entry == source)
-                    .and_then(|at| siblings.get(at + 1).copied())
-                    .filter(|next| *next != child)
-            };
-            self.items
-                .move_tab_to_folder(child, source_folder, next_in_folder);
-        } else {
+        let grouped = self.place_child_in_source_group(source, child, placement);
+        if !grouped {
             let next = self.linked_insert_anchor(source, placement);
             self.items.move_tab_to_root(child, placement, next);
         }
@@ -1013,7 +998,64 @@ impl Shell {
             Vec::new()
         };
         self.commit(fx);
+        if grouped {
+            self.persist();
+        }
         adoption.finish(true);
+    }
+
+    /// Places `child` into `source`'s tab group (creating a persisted group around
+    /// `source` + `child` when `source` is an ungrouped Today tab in `placement`).
+    fn place_child_in_source_group(
+        &mut self,
+        source: ItemId,
+        child: ItemId,
+        placement: Placement,
+    ) -> bool {
+        let Some(source_item) = self
+            .items
+            .get(source)
+            .filter(|item| item.placement == placement && item.tab().is_some())
+        else {
+            return false;
+        };
+        if let Some(folder_id) = source_item.parent {
+            let anchor = self
+                .last_linked_child
+                .filter(|(opener, _)| *opener == source)
+                .map(|(_, last)| last)
+                .filter(|last| {
+                    self.items
+                        .get(*last)
+                        .is_some_and(|item| item.parent == Some(folder_id))
+                })
+                .unwrap_or(source);
+            let next_in_folder = {
+                let siblings = self.items.children(folder_id);
+                siblings
+                    .iter()
+                    .position(|entry| *entry == anchor)
+                    .and_then(|at| siblings.get(at + 1).copied())
+                    .filter(|next| *next != child)
+            };
+            return self
+                .items
+                .move_tab_to_folder(child, folder_id, next_in_folder);
+        }
+        let (name, color) =
+            auto_group_label_and_color(source_item.tab().and_then(|t| t.url.as_ref()));
+        let folder_id = ItemId::generate();
+        if !self
+            .items
+            .insert_folder_at(folder_id, placement, name, Some(color), false, Some(source))
+        {
+            return false;
+        }
+        if !self.items.move_tab_to_folder(source, folder_id, None) {
+            let _ = self.items.remove(folder_id);
+            return false;
+        }
+        self.items.move_tab_to_folder(child, folder_id, None)
     }
 
     pub(super) fn activate_presented_native_tab(&mut self, child: ItemId) {
@@ -1098,23 +1140,8 @@ impl Shell {
         if !self.items.insert_tab(id, today) {
             return;
         }
-        if let Some(source_folder) = self
-            .items
-            .get(source)
-            .filter(|item| item.placement == today)
-            .and_then(|item| item.parent)
-        {
-            let next_in_folder = {
-                let siblings = self.items.children(source_folder);
-                siblings
-                    .iter()
-                    .position(|entry| *entry == source)
-                    .and_then(|at| siblings.get(at + 1).copied())
-                    .filter(|next| *next != id)
-            };
-            self.items
-                .move_tab_to_folder(id, source_folder, next_in_folder);
-        } else {
+        let grouped = self.place_child_in_source_group(source, id, today);
+        if !grouped {
             let next = {
                 let roots = self.items.roots(today);
                 roots
@@ -1130,6 +1157,9 @@ impl Shell {
         let mut fx = self.focus_tab(id);
         fx.extend(self.items.navigate(id, url));
         self.commit(fx);
+        if grouped {
+            self.persist();
+        }
         (self.emit)(Projection::UiCommand(format!(
             "tab.lineage={source}:{id}"
         )));
@@ -1251,6 +1281,61 @@ impl Shell {
         }
         Some(id)
     }
+}
+
+/// Derives a friendly group name and deterministic palette color (0..=5)
+/// from an opener tab's HTTP/HTTPS host, matching the frontend auto-group style.
+fn auto_group_label_and_color(url: Option<&url::Url>) -> (String, u8) {
+    let Some(url) = url.filter(|u| matches!(u.scheme(), "http" | "https")) else {
+        return ("Grup".to_string(), 0);
+    };
+    let Some(raw_host) = url.host_str() else {
+        return ("Grup".to_string(), 0);
+    };
+    let lower = raw_host.to_ascii_lowercase();
+    let host = lower.strip_prefix("www.").unwrap_or(&lower);
+    if host.is_empty() {
+        return ("Grup".to_string(), 0);
+    }
+
+    let known = [
+        ("youtube.com", "YouTube"),
+        ("youtu.be", "YouTube"),
+        ("google.com", "Google"),
+        ("x.com", "X"),
+        ("twitter.com", "X"),
+        ("instagram.com", "Instagram"),
+        ("facebook.com", "Facebook"),
+        ("github.com", "GitHub"),
+        ("reddit.com", "Reddit"),
+        ("spotify.com", "Spotify"),
+        ("discord.com", "Discord"),
+        ("twitch.tv", "Twitch"),
+        ("chatgpt.com", "ChatGPT"),
+        ("claude.ai", "Claude"),
+        ("linkedin.com", "LinkedIn"),
+        ("wikipedia.org", "Wikipedia"),
+    ];
+    let name = known
+        .iter()
+        .find(|(domain, _)| host == *domain || host.ends_with(&format!(".{domain}")))
+        .map(|(_, label)| (*label).to_string())
+        .unwrap_or_else(|| {
+            let base = host.split('.').next().unwrap_or(host);
+            let mut chars = base.chars();
+            match chars.next() {
+                Some(first) => format!("{}{}", first.to_uppercase(), chars.as_str()),
+                None => "Grup".to_string(),
+            }
+        });
+
+    let mut h: u32 = 2166136261;
+    for byte in host.encode_utf16() {
+        h ^= u32::from(byte);
+        h = h.wrapping_mul(16777619);
+    }
+    let color = ((h as i32).unsigned_abs() % 6) as u8;
+    (name, color)
 }
 
 /// Wall-clock now in Unix milliseconds, within the range persisted times use.
