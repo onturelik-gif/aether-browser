@@ -487,16 +487,17 @@ impl Shell {
 
     /// Keeps the revision of a tab whose view did not change since it was
     /// last offered; a changed view keeps its new revision and is remembered.
-    fn stable_revision(&self, id: ItemId, view: TabView) -> TabView {
+    fn stable_revision(&self, id: ItemId, mut view: TabView) -> TabView {
         if let Ok(views) = self.presentation.last_tab_views.try_borrow() {
             if let Some(previous) = views.get(&id) {
-                let unchanged = TabView {
-                    projection_revision: previous.projection_revision.clone(),
-                    ..view.clone()
-                };
-                if unchanged == *previous {
-                    return unchanged;
+                let next_revision = std::mem::replace(
+                    &mut view.projection_revision,
+                    previous.projection_revision.clone(),
+                );
+                if view == *previous {
+                    return view;
                 }
+                view.projection_revision = next_revision;
             }
         }
         self.remember_tab_view(id, &view);

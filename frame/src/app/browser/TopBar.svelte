@@ -91,6 +91,7 @@
   let groupDragKey = $state<string | null>(null);
   let canScrollLeft = $state(false);
   let canScrollRight = $state(false);
+  let hasTabOverflow = $derived(canScrollLeft || canScrollRight);
 
   function updateTabStripScroll() {
     if (!tabStripEl) {
@@ -99,28 +100,69 @@
       return;
     }
     const max = tabStripEl.scrollWidth - tabStripEl.clientWidth;
-    canScrollLeft = tabStripEl.scrollLeft > 2;
-    canScrollRight = max > 2 && tabStripEl.scrollLeft < max - 2;
+    const offset = Math.abs(tabStripEl.scrollLeft);
+    const rtl = getComputedStyle(tabStripEl).direction === "rtl";
+    canScrollLeft = max > 2 && (rtl ? offset < max - 2 : offset > 2);
+    canScrollRight = max > 2 && (rtl ? offset > 2 : offset < max - 2);
+  }
+
+  function revealActiveTab() {
+    const id = activeId;
+    if (!id || !tabStripEl) return;
+    const el = Array.from(tabStripEl.querySelectorAll<HTMLElement>("[data-topbar-tab]")).find(
+      (row) => row.dataset.topbarTab === id,
+    );
+    el?.scrollIntoView({ inline: "nearest", block: "nearest", behavior: "instant" });
+  }
+
+  let scrollUpdateRaf = 0;
+  function scheduleTabStripScrollUpdate(keepActiveVisible = false) {
+    if (scrollUpdateRaf) return;
+    scrollUpdateRaf = requestAnimationFrame(() => {
+      scrollUpdateRaf = 0;
+      updateTabStripScroll();
+      if (keepActiveVisible) {
+        requestAnimationFrame(() => {
+          revealActiveTab();
+          updateTabStripScroll();
+        });
+      }
+    });
   }
 
   function scrollTabStripBy(delta: number) {
-    tabStripEl?.scrollBy({ left: delta, behavior: "smooth" });
+    tabStripEl?.scrollBy({ left: delta, behavior: reducedMotion() ? "instant" : "smooth" });
   }
 
   $effect(() => {
-    void displayUnits.length;
     if (!tabStripEl) return;
     updateTabStripScroll();
-    const ro = new ResizeObserver(() => updateTabStripScroll());
+    const ro = new ResizeObserver(() => scheduleTabStripScrollUpdate(true));
     ro.observe(tabStripEl);
-    return () => ro.disconnect();
+    return () => {
+      ro.disconnect();
+      if (scrollUpdateRaf) {
+        cancelAnimationFrame(scrollUpdateRaf);
+        scrollUpdateRaf = 0;
+      }
+    };
   });
 
   $effect(() => {
+    void displayUnits.length;
+    scheduleTabStripScrollUpdate();
+  });
+
+  let lastRevealedActiveId: string | null = null;
+  $effect(() => {
     const id = activeId;
     if (!id || !tabStripEl) return;
-    const el = tabStripEl.querySelector<HTMLElement>(`[data-topbar-tab="${id}"]`);
-    el?.scrollIntoView({ inline: "nearest", block: "nearest" });
+    if (id === lastRevealedActiveId) return;
+    lastRevealedActiveId = id;
+    // Only an authoritative selection change reveals a tab. Background inserts
+    // must leave the user's scroll position and keyboard focus alone.
+    revealActiveTab();
+    scheduleTabStripScrollUpdate();
   });
 
   function computeTabDrop(clientX: number, excludeIds: Set<string>): { before: string | null; atEnd: boolean } {
@@ -1030,13 +1072,14 @@
         <span class="topbar-space-name">{inVault ? "Özel Alan" : activeSpace.name}</span>
       </button>
     {/if}
-    {#if canScrollLeft}
+    {#if hasTabOverflow}
       <button
         type="button"
         class="topbar-strip-scroll"
+        disabled={!canScrollLeft}
         aria-label="Sekmeleri sola kaydır"
         title="Sekmeleri sola kaydır"
-        onclick={() => scrollTabStripBy(-220)}
+        onclick={() => scrollTabStripBy(-262)}
       >
         <Icon icon={ArrowLeft01Icon} size={13} strokeWidth={2} />
       </button>
@@ -1046,6 +1089,8 @@
       class="topbar-tab-strip"
       role="tablist"
       aria-label="Sekmeler"
+      data-overflow-left={canScrollLeft || undefined}
+      data-overflow-right={canScrollRight || undefined}
       data-drop-end={tabDropAtEnd || undefined}
       onscroll={updateTabStripScroll}
       onwheel={(e) => {
@@ -1172,6 +1217,7 @@
                 tabs.openTabMenu(tab.id, e.clientX, e.clientY);
               }}
               onkeydown={(e) => {
+                if (e.target !== e.currentTarget) return;
                 if (e.key === "Enter" || e.key === " ") {
                   e.preventDefault();
                   onSelect(tab.id);
@@ -1197,6 +1243,7 @@
                   class="topbar-tab-audio"
                   title={tab.audio.muted ? m.tab_unmute() : m.tab_mute()}
                   aria-label={tab.audio.muted ? m.tab_unmute() : m.tab_mute()}
+                  aria-pressed={tab.audio.muted}
                   onpointerdown={(e) => e.stopPropagation()}
                   onclick={(e) => {
                     e.stopPropagation();
@@ -1210,6 +1257,7 @@
                 <button
                   type="button"
                   class="topbar-tab-close"
+                  title={m.close_named_tab({ title: tab.title || m.untitled_tab() })}
                   aria-label={m.close_named_tab({ title: tab.title || m.untitled_tab() })}
                   onpointerdown={(e) => e.stopPropagation()}
                   onclick={(e) => {
@@ -1225,13 +1273,14 @@
         {/if}
       {/each}
     </div>
-    {#if canScrollRight}
+    {#if hasTabOverflow}
       <button
         type="button"
         class="topbar-strip-scroll"
+        disabled={!canScrollRight}
         aria-label="Sekmeleri sağa kaydır"
         title="Sekmeleri sağa kaydır"
-        onclick={() => scrollTabStripBy(220)}
+        onclick={() => scrollTabStripBy(262)}
       >
         <Icon icon={ArrowRight01Icon} size={13} strokeWidth={2} />
       </button>
@@ -1823,35 +1872,53 @@
   }
 
   .topbar-tab-strip {
+    --fade-l: black;
+    --fade-r: black;
     display: flex;
     align-items: center;
     gap: 3px;
     flex: 0 1 auto;
-    min-width: 0;
-    max-width: 100%;
+    min-inline-size: 0;
+    max-inline-size: 100%;
     overflow-x: auto;
     overflow-y: hidden;
+    scroll-padding-inline: 4px;
     scrollbar-width: none;
+    mask-image: linear-gradient(to right, var(--fade-l) 0, black 14px, black calc(100% - 14px), var(--fade-r) 100%);
+  }
+
+  .topbar-tab-strip[data-overflow-left] {
+    --fade-l: transparent;
+  }
+
+  .topbar-tab-strip[data-overflow-right] {
+    --fade-r: transparent;
   }
 
   .topbar-strip-scroll {
     display: grid;
     place-items: center;
     flex: none;
-    width: 22px;
-    height: 26px;
+    inline-size: 22px;
+    block-size: 26px;
     padding: 0;
     border: 0;
-    border-radius: 7px;
-    background: rgba(255, 255, 255, 0.06);
+    border-radius: var(--radius-control-compact);
+    background: var(--row-hover);
     color: var(--color-muted);
     cursor: pointer;
-    transition: background-color 120ms ease, color 120ms ease;
+    transition:
+      background-color var(--motion-fast) var(--ease-out),
+      color var(--motion-fast) var(--ease-out);
   }
 
   .topbar-strip-scroll:hover {
-    background: rgba(255, 255, 255, 0.14);
+    background: var(--row-pressed);
     color: var(--color-text);
+  }
+
+  .topbar-strip-scroll:disabled {
+    visibility: hidden;
   }
 
   .topbar-tab-strip::-webkit-scrollbar {
@@ -1914,23 +1981,23 @@
     align-items: center;
     gap: 6px;
     box-sizing: border-box;
-    height: 32px;
-    width: 185px;
-    min-width: 38px;
-    max-width: 185px;
-    flex: 0 1 185px;
+    block-size: 32px;
+    min-inline-size: 128px;
+    max-inline-size: 200px;
+    flex: 1 1 185px;
+    scroll-margin-inline: 6px;
     overflow: hidden;
-    padding: 0 6px 0 8px;
+    padding-block: 0;
+    padding-inline: 8px 6px;
     border: 0;
-    border-radius: 9px;
+    border-radius: var(--radius-row);
     background: transparent;
     color: var(--color-label-secondary);
     font-size: 12.5px;
     cursor: default;
     transition:
-      background-color 120ms ease,
-      color 120ms ease,
-      box-shadow 120ms ease;
+      background-color var(--motion-fast) var(--ease-out),
+      color var(--motion-fast) var(--ease-out);
   }
 
   .topbar-tab-grouped {
@@ -1939,26 +2006,25 @@
   }
 
   .topbar-tab:hover {
-    background: var(--row-hover, rgba(255, 255, 255, 0.08));
+    background: var(--row-hover);
     color: var(--color-text);
   }
 
   .topbar-tab[data-active] {
-    background: var(--row-active, rgba(255, 255, 255, 0.13));
+    background: color-mix(in srgb, var(--color-accent) 18%, var(--color-float));
     color: var(--color-text);
-    box-shadow:
-      inset 0 1px 0 rgba(255, 255, 255, 0.14),
-      0 2px 10px rgba(56, 189, 248, 0.12);
+    box-shadow: inset 0 0 0 1px var(--color-accent-soft);
   }
 
   .topbar-tab[data-active]::after {
     content: "";
     position: absolute;
     inset-inline: 10px;
-    bottom: 0;
-    height: 2px;
-    border-radius: 999px;
-    background: linear-gradient(90deg, #38bdf8, #818cf8);
+    inset-block-end: 0;
+    block-size: 3px;
+    border-radius: var(--radius-capsule);
+    background: var(--color-accent);
+    pointer-events: none;
   }
 
   .topbar-tab-icon {
@@ -1969,7 +2035,7 @@
 
   .topbar-tab-title {
     flex: 1;
-    min-width: 0;
+    min-inline-size: 0;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
@@ -1979,47 +2045,70 @@
     display: grid;
     place-items: center;
     flex: none;
-    width: 18px;
-    height: 18px;
+    inline-size: 24px;
+    block-size: 24px;
     padding: 0;
     border: 0;
-    border-radius: 50%;
+    border-radius: var(--radius-control-compact);
     background: transparent;
-    color: var(--color-accent, #38bdf8);
+    color: var(--color-accent);
     cursor: pointer;
   }
 
   .topbar-tab-audio:hover {
-    background: rgba(255, 255, 255, 0.12);
+    background: var(--row-pressed);
   }
 
   .topbar-tab-close {
     display: grid;
     place-items: center;
     flex: none;
-    width: 18px;
-    height: 18px;
+    inline-size: 24px;
+    block-size: 24px;
     padding: 0;
     border: 0;
-    border-radius: 50%;
+    border-radius: var(--radius-control-compact);
     background: transparent;
     color: var(--color-muted);
-    opacity: 0;
     cursor: default;
     transition:
-      opacity 100ms ease,
-      background-color 100ms ease,
-      color 100ms ease;
-  }
-
-  .topbar-tab:hover .topbar-tab-close,
-  .topbar-tab[data-active] .topbar-tab-close {
-    opacity: 1;
+      background-color var(--motion-fast) var(--ease-out),
+      color var(--motion-fast) var(--ease-out);
   }
 
   .topbar-tab-close:hover {
-    background: rgba(255, 255, 255, 0.15);
+    background: var(--row-pressed);
     color: var(--color-text);
+  }
+
+  .topbar-tab:focus-visible,
+  .topbar-tab-audio:focus-visible,
+  .topbar-tab-close:focus-visible,
+  .topbar-strip-scroll:focus-visible {
+    outline: 2px solid var(--color-accent);
+    outline-offset: -2px;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .topbar-tab,
+    .topbar-tab-audio,
+    .topbar-tab-close,
+    .topbar-strip-scroll {
+      transition: none;
+    }
+  }
+
+  @media (forced-colors: active) {
+    .topbar-tab[data-active] {
+      background: Canvas;
+      outline: 2px solid Highlight;
+      outline-offset: -2px;
+    }
+
+    .topbar-tab[data-active]::after {
+      background: Highlight;
+      forced-color-adjust: none;
+    }
   }
 
   .topbar-newtab {
@@ -2043,9 +2132,9 @@
   }
 
   .topbar-drag-spacer {
-    flex: 1 0 16px;
-    min-width: 16px;
-    height: 100%;
+    flex: 1 0 12px;
+    min-inline-size: 12px;
+    block-size: 100%;
   }
 
   .topbar-bookmark-audio {

@@ -81,6 +81,35 @@ fn url_churn_costs_one_snapshot_that_reaches_the_store_within_two_seconds() {
 }
 
 #[test]
+fn grouped_link_opens_share_the_scheduled_session_snapshot() {
+    let store = Arc::new(FakeStore::default());
+    let (mut shell, _, screen) = setup_with(store.clone());
+    shell.handle(Command::Bootstrap);
+    let source = active_id(&screen);
+    navigate_and_commit(&mut shell, source, "http://localhost/source");
+    shell.self_queue = Some(CommandQueue::new());
+    store.events.lock().unwrap().clear();
+    for i in 0..10 {
+        let url = format!("http://localhost/page/{i}");
+        shell.open_linked_tab(source, &url);
+        commit_url(&mut shell, active_id(&screen), &url);
+    }
+    assert!(!store.events.lock().unwrap().contains(&"save"));
+    assert!(shell.persistence.persist_first_dirty.is_some());
+    shell.persist();
+    let saved = store.saved.lock().unwrap();
+    let items = &saved.as_ref().unwrap().items;
+    let group = shell.items.get(source).unwrap().parent.unwrap();
+    assert_eq!(
+        items
+            .iter()
+            .filter(|item| item.parent == Some(group))
+            .count(),
+        11
+    );
+}
+
+#[test]
 fn a_committed_address_arms_one_deadline_and_structure_preempts_it() {
     let (mut shell, _engine, screen) = setup();
     shell.handle(Command::Bootstrap);
@@ -144,12 +173,9 @@ fn tab_groups_persist_metadata_order_membership_spaces_and_restore_without_reset
         (t2, "https://two.example/", "Two"),
         (t3, "https://three.example/", "Three"),
     ] {
-        assert!(shell.items.insert_unloaded_tab(
-            id,
-            today1,
-            url::Url::parse(url).unwrap(),
-            title
-        ));
+        assert!(shell
+            .items
+            .insert_unloaded_tab(id, today1, url::Url::parse(url).unwrap(), title));
     }
     shell.commit(Vec::new());
     store.events.lock().unwrap().clear();
@@ -249,14 +275,9 @@ fn tab_groups_persist_metadata_order_membership_spaces_and_restore_without_reset
         "Space 2 Tab"
     ));
     let s2_group = ItemId::generate();
-    assert!(shell.items.insert_folder_at(
-        s2_group,
-        today2,
-        "Kişisel".into(),
-        Some(1),
-        false,
-        None,
-    ));
+    assert!(shell
+        .items
+        .insert_folder_at(s2_group, today2, "Kişisel".into(), Some(1), false, None,));
     assert!(shell.items.move_tab_to_folder(s2_t1, s2_group, None));
 
     // 5. Create Özel Alan (vault) profile with a group and tab -> preserved when vault.keep-tabs != "false".
@@ -329,7 +350,9 @@ fn tab_groups_persist_metadata_order_membership_spaces_and_restore_without_reset
         url::Url::parse("https://incognito.example/").unwrap(),
         "Incognito"
     ));
-    assert!(shell.items.move_tab_to_folder(incognito_tab, incognito_group, None));
+    assert!(shell
+        .items
+        .move_tab_to_folder(incognito_tab, incognito_group, None));
 
     // Simulate force-kill right after persist (no graceful shutdown).
     shell.persist();

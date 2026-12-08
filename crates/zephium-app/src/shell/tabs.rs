@@ -998,9 +998,6 @@ impl Shell {
             Vec::new()
         };
         self.commit(fx);
-        if grouped {
-            self.persist();
-        }
         adoption.finish(true);
     }
 
@@ -1045,10 +1042,14 @@ impl Shell {
         let (name, color) =
             auto_group_label_and_color(source_item.tab().and_then(|t| t.url.as_ref()));
         let folder_id = ItemId::generate();
-        if !self
-            .items
-            .insert_folder_at(folder_id, placement, name, Some(color), false, Some(source))
-        {
+        if !self.items.insert_folder_at(
+            folder_id,
+            placement,
+            name,
+            Some(color),
+            false,
+            Some(source),
+        ) {
             return false;
         }
         if !self.items.move_tab_to_folder(source, folder_id, None) {
@@ -1157,12 +1158,7 @@ impl Shell {
         let mut fx = self.focus_tab(id);
         fx.extend(self.items.navigate(id, url));
         self.commit(fx);
-        if grouped {
-            self.persist();
-        }
-        (self.emit)(Projection::UiCommand(format!(
-            "tab.lineage={source}:{id}"
-        )));
+        (self.emit)(Projection::UiCommand(format!("tab.lineage={source}:{id}")));
     }
 
     pub(super) fn open_glance(&mut self, source: ItemId, url: &str) {
