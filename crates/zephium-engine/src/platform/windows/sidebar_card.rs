@@ -200,6 +200,19 @@ thread_local! {
     static SHADOWS: RefCell<HashMap<isize, Shadow>> = RefCell::new(HashMap::new());
 }
 
+/// Allocate only. The layer remains detached until a real card is shown.
+pub(super) fn prepare(container: HWND, scale: f64, dark: bool) {
+    let key = container.0 as isize;
+    if SHADOWS.with(|shadows| shadows.borrow().contains_key(&key)) {
+        return;
+    }
+    if let Some(shadow) = Shadow::new(container, scale as f32, dark) {
+        SHADOWS.with(|shadows| {
+            shadows.borrow_mut().entry(key).or_insert(shadow);
+        });
+    }
+}
+
 impl Shadow {
     fn new(container: HWND, scale: f32, dark: bool) -> Option<Self> {
         let compositor = super::page_layer::compositor()?;

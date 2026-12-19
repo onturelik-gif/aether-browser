@@ -195,6 +195,8 @@ struct State {
     /// The card on its way in or out, and whether a DWM VSync tick is pending.
     card_motion: Option<CardMotion>,
     card_tick_pending: bool,
+    // Retain the one-shot guard after it fires to avoid warming every tab.
+    card_warmup: Option<super::ContentPolicyTimeout>,
 }
 
 /// A hidden sidebar's card sliding in or out, as the share of its slide that
@@ -441,6 +443,7 @@ impl Stage {
             card_clip: None,
             card_motion: None,
             card_tick_pending: false,
+            card_warmup: None,
         }));
         CAPTION_STAGES.with(|stages| {
             stages
@@ -1749,6 +1752,9 @@ fn sync(state: &Rc<RefCell<State>>) {
             }
         }
     }
+    if !sliding && !hidden && !pane_rects.is_empty() {
+        schedule_card_warmup(state);
+    }
     settle_card(state);
     let transition = state.borrow().fullscreen_transition.clone();
     if let Some(transition) = transition {
@@ -1769,6 +1775,52 @@ fn sync(state: &Rc<RefCell<State>>) {
         }
         schedule_sync(state);
     }
+}
+
+// Prepare the first overlay after the page has painted, outside the first
+// pointer-driven frame. No stacking, clipping, animation or visibility change.
+fn schedule_card_warmup(state: &Rc<RefCell<State>>) {
+    let Ok(mut current) = state.try_borrow_mut() else {
+        return;
+    };
+    if current.card_warmup.is_some() || !can_warm_card(&current) {
+        return;
+    }
+    let weak = Rc::downgrade(state);
+    current.card_warmup = super::schedule_browser_timeout(Duration::from_millis(100), move || {
+        let Some(state) = weak.upgrade() else { return };
+        let target = state.try_borrow().ok().and_then(|s| {
+            if !can_warm_card(&s) {
+                return None;
+            }
+            s.visible.intersection(&s.ready).find_map(|id| {
+                let view = s.views.get(id)?;
+                (view.applied.get().window_visible == Some(true))
+                    .then_some((s.parent, view.container))
+            })
+        });
+        let Some((parent, container)) = target else {
+            // A switch during startup can leave no ready page. Retry on the
+            // next eligible layout, without polling or keeping the view alive.
+            if let Ok(mut current) = state.try_borrow_mut() {
+                current.card_warmup = None;
+            }
+            return;
+        };
+        let _ = ensure_card_vsync_pacer();
+        super::sidebar_card::prepare(container, scale_of(parent), dark_theme(parent));
+    });
+}
+
+fn can_warm_card(state: &State) -> bool {
+    !state.hidden
+        && state.origin.0 <= zephium_core::layout::HIDDEN_CARD_INSET
+        && state.origin.1 <= zephium_core::layout::HIDDEN_CARD_INSET
+        && state.fullscreen.is_none()
+        && state.card.is_none()
+        && state.popover.is_none()
+        && state.slide.is_none()
+        && !state.visible.is_disjoint(&state.ready)
 }
 
 /// Keeps the chrome over the pages, cut to the hidden sidebar's card, with
@@ -2594,6 +2646,24 @@ mod focus_tests;
 #[cfg(test)]
 mod tests {
     use super::{placement_delta, AppliedPlacement, PlacementDelta};
+
+    #[test]
+    fn card_warmup_requires_visible_ready_content_at_the_gutter() {
+        let stage = super::Stage::new(super::HWND::default(), 8.0, |_, _| {});
+        let mut state = stage.state.borrow_mut();
+        let id = super::ItemId::generate();
+        state.visible.insert(id);
+        state.ready.insert(id);
+        assert!(!super::can_warm_card(&state));
+        state.hidden = false;
+        state.origin = (8.0, 8.0);
+        assert!(super::can_warm_card(&state));
+        state.origin.0 = 256.0;
+        assert!(!super::can_warm_card(&state));
+        state.origin.0 = 8.0;
+        state.ready.clear();
+        assert!(!super::can_warm_card(&state));
+    }
 
     #[test]
     fn only_a_hidden_focused_page_in_the_foreground_returns_focus_to_chrome() {

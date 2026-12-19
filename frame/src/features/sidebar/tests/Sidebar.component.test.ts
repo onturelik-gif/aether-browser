@@ -62,10 +62,63 @@ async function leave(aside: HTMLElement) {
   await vi.advanceTimersByTimeAsync(1000);
 }
 
+test("only the title area can drag or restore the window from the sidebar", async () => {
+  const aside = await peek();
+  const body = aside.querySelector(".sidebar-browser-column")!;
+  const header = aside.querySelector("header")!;
+  const region = (node: Element) =>
+    node.closest("[data-tauri-drag-region]")?.getAttribute("data-tauri-drag-region");
+  expect(region(aside)).toBe("false");
+  expect(region(body)).toBe("false");
+  expect(region(header)).toBe("deep");
+});
+
+test.skipIf(!IS_WINDOWS)("the first hidden peek uses one slide without a row cascade", async () => {
+  await sidebar.init();
+  await render(SidebarHost);
+  const native = vi.spyOn(commands, "sidebarPeek");
+  const aside = document.querySelector<HTMLElement>(".browser-sidebar")!;
+  expect(aside.querySelector<HTMLElement>(".sidebar-columns")!.dataset.launch).toBe("idle");
+  const enter = () =>
+    window.dispatchEvent(new CustomEvent("zephium:sidebar-edge", { detail: { near: true } }));
+  enter();
+  enter();
+  expect(native).not.toHaveBeenCalled();
+  await expect.poll(() => native.mock.calls.length).toBe(1);
+  enter();
+  await new Promise(requestAnimationFrame);
+  expect(native.mock.calls).toEqual([[true, true, true]]);
+});
+
+test.skipIf(!IS_WINDOWS)("returning during the native closing lead reverses the slide", async () => {
+  const native = vi.spyOn(commands, "sidebarPeek");
+  const aside = await peek();
+  await expect.poll(() => native.mock.calls.length).toBe(1);
+  window.dispatchEvent(new CustomEvent("zephium:sidebar-edge", { detail: { near: false } }));
+  aside.dispatchEvent(new PointerEvent("pointerleave"));
+  await vi.advanceTimersByTimeAsync(520);
+  expect(native.mock.calls.at(-1)).toEqual([false, false, true]);
+  aside.dispatchEvent(new PointerEvent("pointerleave"));
+  aside.dispatchEvent(new PointerEvent("pointerenter"));
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(aside.dataset.peek).toBe("true");
+  expect(native.mock.calls.at(-1)).toEqual([true, true, true]);
+});
+
 test("a live Essential without a panel does not hold the card open", async () => {
   const aside = await peek();
   expect(aside.querySelector('.essential[data-open="true"]')).not.toBeNull();
   await userEvent.click(aside.querySelector<HTMLButtonElement>(".essential button")!);
+  // Move the actual Chromium pointer out too. A synthetic leave alone leaves
+  // it on top of the next fixture and causes an unsolicited pointerenter.
+  const outside = document.createElement("div");
+  outside.style.cssText = "position: fixed; right: 0; bottom: 0; width: 12px; height: 12px";
+  document.body.append(outside);
+  try {
+    await userEvent.hover(outside);
+  } finally {
+    outside.remove();
+  }
   await leave(aside);
   expect(aside.dataset.peek).toBeUndefined();
 });

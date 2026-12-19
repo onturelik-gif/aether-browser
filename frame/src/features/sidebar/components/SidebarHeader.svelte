@@ -117,7 +117,7 @@
     act on the column. At 56px two 26px buttons are exactly what fits on one
     line, and the rule below them says where the head ends.
   -->
-  <header class="flex shrink-0 flex-col items-center gap-[3px]" aria-label={m.ui_navigation()}>
+  <header data-tauri-drag-region="deep" class="flex shrink-0 flex-col items-center gap-[3px]" aria-label={m.ui_navigation()}>
     {#if lights}
       <div style:height="var(--titlebar-height)" aria-hidden="true"></div>
     {:else if IS_MAC}
@@ -140,6 +140,7 @@
   </header>
 {:else}
   <header
+    data-tauri-drag-region="deep"
     class="flex shrink-0 items-center gap-px pe-1.5"
     style:height="var(--titlebar-height)"
     style:padding-inline-start={lights

@@ -285,8 +285,11 @@
     peeking = false;
   }
   function peek() {
-    const generation = ++peekGeneration;
     clearTimeout(linger);
+    // A second edge/attention event must not restart the native cut, or
+    // bypass the queued first frame. Still reverse a closing card.
+    if (CUT_TO_CARD && peeking && lowered === undefined) return;
+    const generation = ++peekGeneration;
     clearTimeout(lowered);
     lowered = undefined;
     if (!peeking) opened = performance.now();
@@ -331,9 +334,8 @@
     return focused || openPanel || toolWaiting;
   };
   function release() {
+    if (lowered !== undefined) return;
     clearTimeout(linger);
-    clearTimeout(lowered);
-    lowered = undefined;
     const settling = Math.max(0, opened + SETTLE_MS - performance.now());
     linger = setTimeout(
       () => {
@@ -504,7 +506,7 @@
     pointerIn = true;
     toolWaiting = false;
     // Back on the card as it leaves, it comes back.
-    if (away && !peeking && lowered !== undefined) peek();
+    if (away && lowered !== undefined) peek();
     else if (away) clearTimeout(linger);
   }
   $effect(() => {
@@ -560,7 +562,7 @@
   style:height={leaving ? `${leaving.height}px` : undefined}
   data-handing={handing ?? undefined}
   data-covering={covering || undefined}
-  data-tauri-drag-region="deep"
+  data-tauri-drag-region="false"
   aria-label={m.ui_browser_sidebar()}
   style:width={`${width}px`}
   style:--sidebar-width={`${width}px`}
@@ -603,7 +605,7 @@
     bind:this={columns}
     class="sidebar-columns"
     data-glide-host
-    data-launch={motion.launchState()}
+    data-launch={away ? "idle" : motion.launchState()}
   >
     {#if settings}<div class="sidebar-browser-column">
         <div class="sidebar-tool-host sidebar-sheet" data-sheet="settings">
