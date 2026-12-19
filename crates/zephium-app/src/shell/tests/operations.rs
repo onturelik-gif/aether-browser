@@ -1703,6 +1703,111 @@ fn duplicating_a_tab_opens_its_page_right_after_it() {
 }
 
 #[test]
+fn bulk_close_publishes_one_session_for_background_tabs() {
+    let store = Arc::new(FakeStore::default());
+    let (mut shell, _engine, screen) = setup_with(store.clone());
+    shell.handle(Command::Bootstrap);
+    for _ in 0..40 {
+        shell.handle(Command::Open);
+    }
+    let keep = active_id(&screen);
+    store.events.lock().unwrap().clear();
+    shell.handle(Command::TabAction {
+        id: keep,
+        action: crate::TabAction::CloseOthers,
+    });
+    assert_eq!(open_order(&screen), vec![keep]);
+    assert_eq!(
+        store
+            .events
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|e| **e == "save")
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn moving_before_a_group_leaves_it_and_close_all_preserves_favorites() {
+    let (mut shell, _engine, screen) = setup();
+    shell.handle(Command::Bootstrap);
+    let favorite = active_id(&screen);
+    shell.handle(Command::SetTabEssential {
+        id: favorite,
+        essential: true,
+        before: None,
+    });
+    shell.handle(Command::Open);
+    let first = active_id(&screen);
+    shell.handle(Command::Open);
+    let second = active_id(&screen);
+    shell.handle(Command::Run(format!("tab.groupNew={first}")));
+    let group = shell.items.get(first).unwrap().parent.unwrap();
+    shell.handle(Command::Run(format!("tab.groupAdd={second}|{group}")));
+    shell.handle(Command::SetTabEssential {
+        id: second,
+        essential: false,
+        before: Some(group),
+    });
+    let space = shell.windows.focused().unwrap().space;
+    assert_eq!(shell.regular_tabs(space), vec![second, first]);
+    assert_eq!(shell.items.get(second).unwrap().parent, None);
+    assert_eq!(shell.items.get(first).unwrap().parent, Some(group));
+    let close_all = |id| Command::TabAction {
+        id,
+        action: crate::TabAction::CloseAll,
+    };
+    assert_eq!(
+        shell.handle_operation(close_all(favorite)).outcome,
+        OperationOutcome::Rejected
+    );
+    shell.handle(close_all(first));
+    let blank = active_id(&screen);
+    assert_eq!(shell.regular_tabs(space), vec![blank]);
+    assert!(shell.is_untouched_new_tab(blank));
+    assert!(shell.items.get(favorite).is_some());
+    assert!(shell.items.get(group).is_none());
+    assert!(shell.items.get(second).is_none());
+    assert!(shell.items.get(first).is_none());
+    assert_eq!(
+        shell.handle_operation(close_all(first)).outcome,
+        OperationOutcome::Rejected
+    );
+}
+
+#[test]
+fn closing_around_a_group_member_uses_the_full_strip_order() {
+    let (mut shell, _engine, screen) = setup();
+    shell.handle(Command::Bootstrap);
+    let first = active_id(&screen);
+    shell.handle(Command::Open);
+    let second = active_id(&screen);
+    shell.handle(Command::Open);
+    let third = active_id(&screen);
+    shell.handle(Command::Run(format!("tab.groupNew={second}")));
+    let group = shell.items.get(second).unwrap().parent.unwrap();
+    shell.handle(Command::Run(format!("tab.groupAdd={third}|{group}")));
+    let space = shell.windows.focused().unwrap().space;
+    assert_eq!(shell.regular_tabs(space), vec![first, second, third]);
+
+    shell.handle(Command::TabAction {
+        id: second,
+        action: crate::TabAction::CloseBelow,
+    });
+    assert_eq!(shell.regular_tabs(space), vec![first, second]);
+    assert_eq!(active_id(&screen), second);
+    shell.handle(Command::TabAction {
+        id: first,
+        action: crate::TabAction::CloseOthers,
+    });
+    assert_eq!(shell.regular_tabs(space), vec![first]);
+    assert!(shell.items.get(group).is_none());
+    assert_eq!(active_id(&screen), first);
+}
+
+#[test]
 fn closing_other_tabs_or_those_below_keeps_the_chosen_one_in_front() {
     let (mut shell, _engine, screen) = setup();
     shell.handle(Command::Bootstrap);

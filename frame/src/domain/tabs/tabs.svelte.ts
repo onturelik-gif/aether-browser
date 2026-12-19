@@ -164,7 +164,7 @@ function tabMenuContext(id: string, mediaOnly = false): TabMenuContext {
   const tabOf = (node: ItemsState["nodes"][number]) =>
     node.kind.type === "tab" ? node.kind.tab_id : null;
   const open = state.nodes
-    .filter((node) => node.section === "today" && node.parent_id === null)
+    .filter((node) => node.section === "today")
     .map(tabOf)
     .filter((candidate) => candidate !== null);
   const tabNode = state.nodes.find((node) => tabOf(node) === id);

@@ -3558,6 +3558,8 @@
   "native_open_in_split_view": "Bölünmüş Görünümde Aç",
   "native_close_tab": "Sekmeyi Kapat",
   "native_close_other_tabs": "Diğer Sekmeleri Kapat",
+  "native_close_following_tabs": "Sonraki Sekmeleri Kapat",
+  "native_close_all_tabs": "Tüm Sekmeleri Kapat",
   "native_close_tabs_below": "Aşağıdaki Sekmeleri Kapat",
   "native_mute_tab": "Sekmenin Sesini Kapat",
   "native_unmute_tab": "Sekmenin Sesini Aç",

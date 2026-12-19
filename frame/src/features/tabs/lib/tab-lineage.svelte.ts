@@ -57,6 +57,11 @@ export function recordTabLineage(parentId: string, childId: string) {
   schedulePersistLineage();
 }
 
+/** A native ungroup must survive the next projection and session restore. */
+export function forgetTabParent(childId: string) {
+  if (parentByChild.delete(childId)) schedulePersistLineage();
+}
+
 export function getTabParent(childId: string): string | undefined {
   return parentByChild.get(childId);
 }

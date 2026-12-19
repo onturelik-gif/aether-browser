@@ -1,13 +1,14 @@
 import { beforeEach, expect, it, vi } from "vitest";
 
-const host = vi.hoisted(() => ({ dragOver: vi.fn() }));
+const host = vi.hoisted(() => ({ dragOver: vi.fn(), run: vi.fn() }));
 vi.mock("$shared/ipc/bindings", async () => {
   const { mockBindings } = await import("$shared/testing/bindings");
-  return mockBindings({ tabDragOver: host.dragOver });
+  return mockBindings({ tabDragOver: host.dragOver, runCommand: host.run });
 });
 
 beforeEach(() => {
   vi.resetModules();
+  host.run.mockReset().mockResolvedValue({ accepted: true, operation_id: null });
   host.dragOver.mockReset().mockResolvedValue(undefined);
 });
 
@@ -15,6 +16,7 @@ it("does not clear native drag state for an ordinary click", async () => {
   const drag = await import("../tab-drag.svelte");
   drag.end();
   expect(host.dragOver).not.toHaveBeenCalled();
+  expect(host.run).not.toHaveBeenCalled();
 });
 
 it("clears an active drag exactly once", async () => {
@@ -23,6 +25,7 @@ it("clears an active drag exactly once", async () => {
   drag.end();
   drag.end();
   expect(drag.draggedId()).toBeNull();
+  expect(host.run.mock.calls).toEqual([["dragGhost.tab=tab-1"], ["dragGhost.clear"]]);
   expect(host.dragOver).toHaveBeenCalledExactlyOnceWith(null, null);
 });
 

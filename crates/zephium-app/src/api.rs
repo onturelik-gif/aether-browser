@@ -231,6 +231,8 @@ pub enum TabAction {
     CloseOthers,
     /// Closes the open tabs listed after this one.
     CloseBelow,
+    /// Replaces the regular tabs in the current space with one blank tab.
+    CloseAll,
 }
 
 /// Space mutations from chrome, menus and keys. The shell checks each

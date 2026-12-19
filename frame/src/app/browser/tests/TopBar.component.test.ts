@@ -4,18 +4,26 @@ import { page, userEvent } from "vitest/browser";
 import { render } from "vitest-browser-svelte";
 import { flushSync } from "svelte";
 import { tabs } from "$domain/tabs";
+import { getTabParent, recordTabLineage } from "$features/tabs/lib/tab-lineage.svelte";
 import { surface } from "$domain/surface";
 import { revision, tabFixture } from "$shared/testing/fixtures";
 import { emitNativeEvent } from "$shared/testing/native-events";
-import type { TabView } from "$shared/ipc/bindings";
+import type { SidebarNodeView, TabView } from "$shared/ipc/bindings";
 import TopBar from "../TopBar.svelte";
 
-const native = vi.hoisted(() => ({ mute: vi.fn(), close: vi.fn(), move: vi.fn() }));
+const native = vi.hoisted(() => ({
+  mute: vi.fn(),
+  close: vi.fn(),
+  move: vi.fn(),
+  menu: vi.fn(),
+  run: vi.fn(),
+}));
 vi.mock("$shared/ipc/bindings", async () => {
   const { mockBindings } = await import("$shared/testing/bindings");
   return mockBindings({
     tabsBootstrap: async () => {},
-    runCommand: async () => ({ accepted: true, operation_id: null }),
+    runCommand: native.run,
+    tabMenuPopup: native.menu,
     sidebarSetHidden: async () => {},
     profilesGet: async () => ({ status: "ok", data: null }),
     tabSetMuted: native.mute,
@@ -26,18 +34,20 @@ vi.mock("$shared/ipc/bindings", async () => {
 });
 
 let version = 0;
-function project(all: TabView[], active: string) {
+function project(all: TabView[], active: string, nodes?: SidebarNodeView[]) {
   emitNativeEvent("itemsChanged", {
     projection_revision: revision(++version),
     profile: null,
     spaces: [],
     active_space_id: null,
-    nodes: all.map((tab) => ({
-      id: tab.id,
-      parent_id: null,
-      section: "today",
-      kind: { type: "tab", tab_id: tab.id },
-    })),
+    nodes:
+      nodes ??
+      all.map((tab) => ({
+        id: tab.id,
+        parent_id: null,
+        section: "today",
+        kind: { type: "tab", tab_id: tab.id },
+      })),
     tabs: all,
     active,
     split_group: null,
@@ -59,6 +69,8 @@ function manyTabs() {
 
 beforeEach(async () => {
   vi.clearAllMocks();
+  native.run.mockResolvedValue({ accepted: true, operation_id: null });
+  native.menu.mockResolvedValue(true);
   native.mute.mockResolvedValue({ accepted: true, operation_id: null });
   native.close.mockResolvedValue({ accepted: true, operation_id: null });
   native.move.mockResolvedValue({ accepted: true, operation_id: null });
@@ -186,6 +198,93 @@ test("keyboard audio and close activation do not bubble into tab selection", asy
   expect(onSelect).not.toHaveBeenCalled();
   expect(tabs.activeId()).toBe("tab-0");
 });
+
+function groupedTabs() {
+  const all = manyTabs().slice(0, 2);
+  project(all, "tab-0", [
+    { id: "folder", parent_id: null, section: "today", kind: { type: "folder", name: "Docs" } },
+    ...all.map((tab): SidebarNodeView => ({
+      id: tab.id,
+      parent_id: "folder",
+      section: "today",
+      kind: { type: "tab", tab_id: tab.id },
+    })),
+  ]);
+}
+
+test("a group-only strip offers other and following tabs on the exact menu target", async () => {
+  groupedTabs();
+  const screen = await render(TopBar, { onSelect: vi.fn(), onSettings: vi.fn() });
+  for (const id of ["tab-0", "tab-1"]) {
+    const row = screen.container.querySelector(`[data-topbar-tab="${id}"]`)!;
+    row.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, clientX: 42, clientY: 12 }));
+    expect(native.menu).toHaveBeenLastCalledWith(
+      id,
+      42,
+      12,
+      expect.objectContaining({
+        others: true,
+        below: id === "tab-0",
+        in_group: true,
+      }),
+    );
+  }
+});
+
+test("a confirmed ungroup does not recreate the group from opener history", async () => {
+  recordTabLineage("tab-0", "tab-1");
+  groupedTabs();
+  const screen = await render(TopBar, { onSelect: vi.fn(), onSettings: vi.fn() });
+  expect(getTabParent("tab-1")).toBe("tab-0");
+  project(manyTabs().slice(0, 2), "tab-0");
+  expect(getTabParent("tab-1")).toBeUndefined();
+  expect(screen.container.querySelector(".topbar-group-chip")).toBeNull();
+});
+
+for (const zone of ["before", "inside", "last", "outside", "self", "address"]) {
+  test(`dragging a member to the group boundary: ${zone}`, async () => {
+    await page.viewport(1000, 500);
+    groupedTabs();
+    const screen = await render(TopBar, { onSelect: vi.fn(), onSettings: vi.fn() });
+    await frames();
+    const chip = screen.container.querySelector(".topbar-group-chip")!.getBoundingClientRect();
+    const row = screen.container.querySelector('[data-topbar-tab="tab-0"]')!;
+    const from = row.getBoundingClientRect();
+    const last = screen.container
+      .querySelector('[data-topbar-tab="tab-1"]')!
+      .getBoundingClientRect();
+    const x = {
+      before: chip.left + 3,
+      inside: chip.left + chip.width / 2,
+      last: last.right - 28,
+      outside: last.right - 3,
+      self: from.left + 65,
+      address: last.left + 5,
+    }[zone]!;
+    for (const type of ["pointerdown", "pointermove", "pointerup"]) {
+      row.dispatchEvent(
+        new PointerEvent(type, {
+          bubbles: true,
+          pointerId: 1,
+          button: 0,
+          isPrimary: true,
+          clientX: type === "pointerdown" ? from.left + 30 : x,
+          clientY: from.top + (zone === "address" && type !== "pointerdown" ? 48 : 15),
+        }),
+      );
+      flushSync();
+    }
+    if (zone === "self" || zone === "address") {
+      expect(native.move).not.toHaveBeenCalled();
+      expect(native.run.mock.calls.some(([id]) => id.startsWith("tab.groupAdd="))).toBe(false);
+    } else if (zone === "inside" || zone === "last") {
+      expect(native.run).toHaveBeenCalledWith("tab.groupAdd=tab-0|folder");
+      expect(native.move).not.toHaveBeenCalled();
+    } else {
+      expect(native.move).toHaveBeenCalledWith("tab-0", false, zone === "before" ? "folder" : null);
+    }
+  });
+}
 
 test("horizontal dragging submits a reorder without duplicating presentation sentinels", async () => {
   await page.viewport(900, 500);

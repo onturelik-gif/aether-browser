@@ -3603,6 +3603,8 @@
   "native_open_in_split_view": "Open in Split View",
   "native_close_tab": "Close Tab",
   "native_close_other_tabs": "Close Other Tabs",
+  "native_close_following_tabs": "Close Following Tabs",
+  "native_close_all_tabs": "Close All Tabs",
   "native_close_tabs_below": "Close Tabs Below",
   "native_mute_tab": "Mute Tab",
   "native_unmute_tab": "Unmute Tab",

@@ -4595,6 +4595,7 @@ fn execute_tab_menu_action(
         "duplicate" => dispatch_operation(app, &shell, tab_action(TabAction::Duplicate)),
         "bookmark" => dispatch_operation(app, &shell, tab_action(TabAction::Bookmark)),
         "closeOthers" => dispatch_operation(app, &shell, tab_action(TabAction::CloseOthers)),
+        "closeAll" => dispatch_operation(app, &shell, tab_action(TabAction::CloseAll)),
         "closeBelow" => dispatch_operation(app, &shell, tab_action(TabAction::CloseBelow)),
         "keep" => dispatch_operation(app, &shell, keep(true)),
         "stopCapture" => match capture {
@@ -6856,7 +6857,7 @@ const BOOKMARK_MENU_ACTION_IDS: [&str; 6] = [
     "bookmarkmenu.removeFolder",
 ];
 
-const TAB_MENU_ACTION_IDS: [&str; 14] = [
+const TAB_MENU_ACTION_IDS: [&str; 15] = [
     "tabmenu.reload",
     "tabmenu.duplicate",
     "tabmenu.copyLink",
@@ -6871,6 +6872,7 @@ const TAB_MENU_ACTION_IDS: [&str; 14] = [
     "tabmenu.unmute",
     "tabmenu.stopCapture",
     "tabmenu.clearSiteData",
+    "tabmenu.closeAll",
 ];
 const TAB_MENU_CLEAR_SITE_DATA: usize = 13;
 
@@ -7127,7 +7129,8 @@ fn build_tab_menu(
     let second = PredefinedMenuItem::separator(handle)?;
     let close = item(7, "Close Tab", true)?;
     let others = item(8, "Close Other Tabs", context.others)?;
-    let below = item(9, "Close Tabs Below", context.below)?;
+    let below = item(9, "Close Following Tabs", context.below)?;
+    let all = item(14, "Close All Tabs", !context.essential)?;
     let move_to = spaces::tab_menu_section(handle, &format!("tabmenu.{}", spaces::TAB_MENU_MOVE))?;
     let mut items: Vec<&dyn tauri::menu::IsMenuItem<tauri::Wry>> = vec![
         &reload,
@@ -7163,6 +7166,9 @@ fn build_tab_menu(
         &others,
         &below,
     ]);
+    if !context.essential {
+        items.push(&all);
+    }
     Menu::with_items(handle, &items)
 }
 
@@ -9907,7 +9913,8 @@ mod tests {
                 "tabmenu.mute",
                 "tabmenu.unmute",
                 "tabmenu.stopCapture",
-                "tabmenu.clearSiteData"
+                "tabmenu.clearSiteData",
+                "tabmenu.closeAll"
             ]
         );
         assert_eq!(

@@ -345,8 +345,33 @@ impl Shell {
     }
 
     pub(super) fn close(&mut self, id: ItemId) -> NativeWork {
-        if !self.item_in_focused_scope(id) || self.is_lone_new_tab(id) {
+        self.close_many([id])
+    }
+
+    /// Retire each tab normally but publish only the final layout and session.
+    /// Callers closing a range focus the survivor before entering this loop.
+    pub(super) fn close_many(&mut self, ids: impl IntoIterator<Item = ItemId>) -> NativeWork {
+        let mut effects = Vec::new();
+        let mut changed = false;
+        for id in ids {
+            if let Some(tab_effects) = self.remove_for_close(id) {
+                effects.extend(tab_effects);
+                changed = true;
+            }
+        }
+        if !changed {
             return NativeWork::default();
+        }
+        let mut native = self.commit(effects);
+        if let Some(ended) = self.end_private_session_if_empty() {
+            native.merge(ended);
+        }
+        native
+    }
+
+    fn remove_for_close(&mut self, id: ItemId) -> Option<Vec<Effect>> {
+        if !self.item_in_focused_scope(id) || self.is_lone_new_tab(id) {
+            return None;
         }
         // If the closed tab owns an active Glance popup (visible or hidden),
         // close and destroy Glance cleanly so zero ghost audio survives.
@@ -387,9 +412,7 @@ impl Shell {
         } else {
             self.cancel_discard_probe(id);
         }
-        let Some(win) = self.windows.focused_mut() else {
-            return NativeWork::default();
-        };
+        let win = self.windows.focused_mut()?;
         if let Some(tree) = win.splits.take() {
             win.splits = tree.remove(id);
         }
@@ -399,10 +422,13 @@ impl Shell {
         if was_active {
             win.active = None;
         }
-        let pos = self
-            .successor_pool(profile, space)
-            .iter()
-            .position(|x| *x == id);
+        let pos = if was_active {
+            self.successor_pool(profile, space)
+                .iter()
+                .position(|x| *x == id)
+        } else {
+            None
+        };
         let old_parent = self.items.get(id).and_then(|item| item.parent);
         let mut fx = self.items.remove(id);
         if let Some(folder) = old_parent {
@@ -419,11 +445,7 @@ impl Shell {
         if let Some(kept) = kept {
             self.restore_kept_slot(kept);
         }
-        let mut native = self.commit(fx);
-        if let Some(ended) = self.end_private_session_if_empty() {
-            native.merge(ended);
-        }
-        native
+        Some(fx)
     }
 
     /// Where an Essential sits, so closing it can leave it there unloaded.

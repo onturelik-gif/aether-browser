@@ -154,7 +154,7 @@ impl Shell {
                 section: SpaceSection::Today,
             }
         };
-        if before.is_some_and(|before| !self.item_in_focused_scope(before)) {
+        if before.is_some_and(|before| !self.node_in_scope(before, window.profile, window.space)) {
             return operation_result(OperationOutcome::Rejected, OperationReason::InvalidScope);
         }
         let old_parent = self.items.get(id).and_then(|item| item.parent);
@@ -184,6 +184,7 @@ impl Shell {
             TabAction::Bookmark => self.operation_bookmark_page(Some(id)),
             TabAction::CloseOthers => self.operation_close_around(id, false),
             TabAction::CloseBelow => self.operation_close_around(id, true),
+            TabAction::CloseAll => self.operation_close_all_tabs(id),
         }
     }
 
@@ -257,6 +258,29 @@ impl Shell {
         Ok((copy, self.commit(effects)))
     }
 
+    fn operation_close_all_tabs(&mut self, id: ItemId) -> OperationDisposition {
+        let Some(window) = self.windows.focused() else {
+            return operation_result(OperationOutcome::Rejected, OperationReason::NoFocusedWindow);
+        };
+        let closing = self.regular_tabs(window.space);
+        if !closing.contains(&id) {
+            return operation_result(OperationOutcome::Rejected, OperationReason::InvalidScope);
+        }
+        if closing.len() == 1
+            && self.is_untouched_new_tab(id)
+            && self.items.get(id).is_some_and(|item| item.parent.is_none())
+        {
+            return operation_result(OperationOutcome::NoOp, OperationReason::StateUnchanged);
+        }
+        // Keep the window alive and avoid waking every background page in turn.
+        let Some((_, effects)) = self.open_tab_with_id() else {
+            return operation_result(OperationOutcome::Rejected, OperationReason::InvalidScope);
+        };
+        let mut native = self.commit(effects);
+        native.merge(self.close_many(closing));
+        mutation_result(native)
+    }
+
     /// Closes the space's open tabs other than `id`, or only those after it.
     /// Kept and pinned tabs stay, as they do when a day's tabs are cleared.
     fn operation_close_around(&mut self, id: ItemId, below: bool) -> OperationDisposition {
@@ -267,7 +291,7 @@ impl Shell {
         else {
             return operation_result(OperationOutcome::Rejected, OperationReason::NoFocusedWindow);
         };
-        let today = self.today_tabs(space);
+        let today = self.regular_tabs(space);
         let closing: Vec<ItemId> = if below {
             let Some(at) = today.iter().position(|tab| *tab == id) else {
                 return operation_result(OperationOutcome::NoOp, OperationReason::InvalidScope);
@@ -286,9 +310,7 @@ impl Shell {
             let effects = self.focus_tab(id);
             native.merge(self.commit(effects));
         }
-        for tab in closing {
-            native.merge(self.close(tab));
-        }
+        native.merge(self.close_many(closing));
         mutation_result(native)
     }
 

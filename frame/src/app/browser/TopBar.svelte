@@ -38,6 +38,7 @@
   import DownloadsPopover from "$features/downloads/components/DownloadsPopover.svelte";
   import { ExtensionsSection, PinnedExtensions } from "$features/extensions";
   import { UtilityTray } from "$features/sidebar";
+  import { forgetTabParent } from "$features/tabs/lib/tab-lineage.svelte";
   import { sidebarTree } from "$features/tabs";
   import {
     sidebarDisplayUnits,
@@ -68,6 +69,19 @@
   let pinnedTabs = $derived(
     tree.favorites.flatMap((entry) => (entry.kind === "tab" ? [entry.tab] : [])),
   );
+  // Only detach opener links after native has moved a member back to the root.
+  let previouslyGrouped = new Set<string>();
+  $effect(() => {
+    const grouped = new Set<string>();
+    for (const node of tabs.sidebarNodes()) {
+      if (node.section !== "today" || node.kind.type !== "tab") continue;
+      const id = node.kind.tab_id;
+      if (node.parent_id) grouped.add(id);
+      else if (previouslyGrouped.has(id)) untrack(() => forgetTabParent(id));
+    }
+    previouslyGrouped = grouped;
+  });
+
   let displayUnits = $derived(sidebarDisplayUnits("today", tree.today, tabs.splitGroup()));
   const folded = new SvelteSet<string>();
   let hiddenUnits = $derived(collapsedSidebarUnits(displayUnits, folded, tabs.activeId()));
@@ -87,6 +101,7 @@
   let tabStripEl = $state<HTMLElement>();
   let bookmarksEl = $state<HTMLElement>();
   let tabDropBefore = $state<string | null>(null);
+  let dropIntoGroup = $state<string | null>(null);
   let tabDropAtEnd = $state(false);
   let groupDragKey = $state<string | null>(null);
   let canScrollLeft = $state(false);
@@ -179,16 +194,49 @@
     return { before: null, atEnd: true };
   }
 
+  // The leading edge of a group is a root insertion point, even when folded.
+  // Its label and the trailing half of its last member append inside the group.
+  function tabDestination(x: number, dragged: string) {
+    const rtl = tabStripEl && getComputedStyle(tabStripEl).direction === "rtl";
+    const rows = tabStripEl?.querySelectorAll<HTMLElement>("[data-group-folder-id], [data-topbar-tab]");
+    for (const row of rows ?? []) {
+      const { groupFolderId, topbarTab, parentGroup, groupLast } = row.dataset;
+      const rect = row.getBoundingClientRect();
+      const offset = rtl ? rect.right - x : x - rect.left;
+      if (topbarTab === dragged) {
+        if (offset >= 0 && offset < rect.width) return null;
+        continue;
+      }
+      if (groupFolderId) {
+        if (offset < Math.min(16, rect.width / 3)) return { before: groupFolderId, group: null };
+        if (offset < rect.width) return { before: null, group: groupFolderId };
+      } else if (topbarTab) {
+        if (offset < rect.width / 2) return { before: topbarTab, group: parentGroup ?? null };
+        if (parentGroup && groupLast && offset < rect.width - 12) {
+          return { before: null, group: parentGroup };
+        }
+      }
+    }
+    return { before: null, group: null };
+  }
+
+  function previewTabDrop(x: number, id: string) {
+    const target = tabDestination(x, id);
+    tabDropBefore = target?.before ?? null;
+    dropIntoGroup = target?.before ? null : (target?.group ?? null);
+    tabDropAtEnd = !!target && !target.before && !target.group;
+  }
+
   function groupTabIds(groupKey: string): string[] {
     const out: string[] = [];
-    let inside = false;
+    let depth: number | undefined;
     for (const unit of displayUnits) {
-      if (unit.kind === "folder") {
-        if (unit.key === groupKey) inside = true;
-        else if (inside) break;
-      } else if (inside) {
-        for (const t of unitTabs(unit)) out.push(t.id);
+      if (depth === undefined) {
+        if (unit.kind === "folder" && unit.key === groupKey) depth = unit.depth;
+        continue;
       }
+      if (unit.depth <= depth) break;
+      for (const tab of unitTabs(unit)) out.push(tab.id);
     }
     return out;
   }
@@ -314,24 +362,14 @@
         tabs.dropTab(id, x, y);
         return;
       }
-      const dropChip = over?.closest<HTMLElement>("[data-group-folder-id]");
-      if (dropChip?.dataset.groupFolderId) {
-        void commands
-          .runCommand(`tab.groupAdd=${id}|${dropChip.dataset.groupFolderId}`)
-          .catch(() => {});
+      const strip = tabStripEl?.getBoundingClientRect();
+      if (!strip || y < strip.top - 12 || y > strip.bottom + 12 || x < strip.left || x > strip.right) return;
+      const target = tabDestination(x, id);
+      if (!target) return;
+      if (target.group) {
+        const before = target.before ? `|${target.before}` : "";
+        void commands.runCommand(`tab.groupAdd=${id}|${target.group}${before}`).catch(() => {});
         return;
-      }
-      const target = computeTabDrop(x, new Set([id]));
-      if (target.before) {
-        const beforeUnit = displayUnits.find(
-          (u) => u.kind === "tab" && u.tab.id === target.before,
-        );
-        if (beforeUnit?.kind === "tab" && beforeUnit.node.parent_id) {
-          void commands
-            .runCommand(`tab.groupAdd=${id}|${beforeUnit.node.parent_id}|${target.before}`)
-            .catch(() => {});
-          return;
-        }
       }
       void tabDrag.move(id, false, target.before);
     },
@@ -339,6 +377,7 @@
 
   $effect(() => {
     const g = drag.ghost;
+    dropIntoGroup = null;
     if (!g) {
       tabDropBefore = null;
       tabDropAtEnd = false;
@@ -346,14 +385,13 @@
     }
     const stripRect = tabStripEl?.getBoundingClientRect();
     if (stripRect && g.y >= stripRect.top - 12 && g.y <= stripRect.bottom + 12) {
-      const target = computeTabDrop(g.x, new Set([g.id]));
-      tabDropBefore = target.before;
-      tabDropAtEnd = target.atEnd;
+      previewTabDrop(g.x, g.id);
     } else {
       tabDropBefore = null;
       tabDropAtEnd = false;
+      return;
     }
-    if (!stripRect || !tabStripEl) return;
+    if (!tabStripEl) return;
     const edge = 36;
     const dir =
       g.x < stripRect.left + edge ? -1 : g.x > stripRect.right - edge ? 1 : 0;
@@ -363,9 +401,7 @@
       if (!tabStripEl || !drag.ghost) return;
       tabStripEl.scrollLeft += dir * 10;
       updateTabStripScroll();
-      const target = computeTabDrop(drag.ghost.x, new Set([drag.ghost.id]));
-      tabDropBefore = target.before;
-      tabDropAtEnd = target.atEnd;
+      previewTabDrop(drag.ghost.x, drag.ghost.id);
       raf = requestAnimationFrame(tick);
     };
     raf = requestAnimationFrame(tick);
@@ -401,6 +437,10 @@
   }
 
   function onStripDragOver(e: DragEvent) {
+    if (groupDragKey) {
+      e.preventDefault();
+      return;
+    }
     if (!hasLinkDrag(e.dataTransfer)) return;
     e.preventDefault();
     if (e.dataTransfer) e.dataTransfer.dropEffect = "copy";
@@ -418,7 +458,17 @@
   }
 
   function onStripDrop(e: DragEvent) {
-    if (groupDragKey !== null) return;
+    if (groupDragKey !== null) {
+      e.preventDefault();
+      const unit = findGroupUnit(groupDragKey);
+      groupDragKey = null;
+      if (e.target !== tabStripEl && !(e.target instanceof Element && e.target.closest(".topbar-drag-spacer"))) return;
+      if (unit?.kind === "folder" && unit.groupMeta?.persisted) {
+        const id = unit.groupMeta.folderId ?? unit.node.id;
+        void commands.runCommand(`group.move=${id}|`).catch(() => {});
+      }
+      return;
+    }
     const url = extractDroppedUrl(e.dataTransfer);
     const target = computeTabDrop(e.clientX, new Set());
     tabDropBefore = null;
@@ -958,7 +1008,7 @@
     // In TopBar mode, Favorites behave as bookmarks; unload any background
     // favorite view that is playing/muted audio so it never keeps playing
     // as a ghost tab behind the regular tabs.
-    if (tab.audio === "playing" || tab.audio === "muted") {
+    if (tab.audio) {
       tabs.close(tab.id);
     }
     if (!url) {
@@ -968,7 +1018,7 @@
     if (activeId && pinnedIds.has(activeId)) {
       const prevFav = activeId;
       void commands.runCommand(`bookmark.openTab=${url}`).catch(() => {});
-      if (prevFav !== tab.id || tab.audio !== "playing") {
+      if (prevFav !== tab.id || !tab.audio) {
         tabs.close(prevFav);
       }
       return;
@@ -1016,7 +1066,8 @@
   }
 </script>
 
-<header
+<div
+  role="banner"
   bind:this={headerEl}
   class="aether-topbar"
   data-windows={IS_WINDOWS || undefined}
@@ -1115,6 +1166,8 @@
             draggable="true"
             data-collapsed={collapsed || undefined}
             data-group-folder-id={folderId ?? undefined}
+            data-drop-before={(folderId && tabDropBefore === folderId) || undefined}
+            data-drop-inside={(folderId && dropIntoGroup === folderId) || undefined}
             title={collapsed ? "Grubu aç · Sürükleyerek taşı · Sağ tık: Menü" : "Grubu daralt · Sürükleyerek taşı · Sağ tık: Menü"}
             onclick={() => toggleGroup(unit.key, folderId)}
             oncontextmenu={(e) => openGroupMenu(e, unit.key, unit.node.kind.name, folderId, colorIdx)}
@@ -1128,6 +1181,7 @@
             ondrop={(e) => {
               e.preventDefault();
               if (!groupDragKey) return;
+              e.stopPropagation();
               const draggedUnit = findGroupUnit(groupDragKey);
               if (draggedUnit?.kind === "folder" && draggedUnit.groupMeta?.persisted) {
                 const draggedId = draggedUnit.groupMeta.folderId ?? draggedUnit.node.id;
@@ -1175,6 +1229,10 @@
               tabindex={active ? 0 : -1}
               aria-selected={active}
               data-topbar-tab={tab.id}
+              data-parent-group={unit.kind === "tab"
+                ? unit.node.parent_id
+                : unit.tabs.find((entry) => entry.tab.id === tab.id)?.node.parent_id}
+              data-group-last={(unit.kind === "tab" && unit.groupLast) || undefined}
               data-drop-before={tabDropBefore === tab.id || undefined}
               data-active={active || undefined}
               ondragover={(e) => {
@@ -1184,6 +1242,7 @@
               ondrop={(e) => {
                 e.preventDefault();
                 if (!groupDragKey) return;
+                e.stopPropagation();
                 const draggedUnit = findGroupUnit(groupDragKey);
                 if (draggedUnit?.kind === "folder" && draggedUnit.groupMeta?.persisted) {
                   const draggedId = draggedUnit.groupMeta.folderId ?? draggedUnit.node.id;
@@ -1558,7 +1617,7 @@
             fallback={Globe02Icon}
           />
           <span class="topbar-bookmark-label" data-zephium-tab-label>{bookmarkName(tab)}</span>
-          {#if tab.audio === "playing" || tab.audio === "muted"}
+          {#if tab.audio}
             <!-- svelte-ignore a11y_click_events_have_key_events a11y_no_static_element_interactions -->
             <span
               class="topbar-bookmark-audio"
@@ -1570,7 +1629,7 @@
                 tabs.close(tab.id);
               }}
             >
-              <Icon icon={tab.audio === "muted" ? VolumeMute01Icon : VolumeHighIcon} size={11} />
+              <Icon icon={tab.audio.muted ? VolumeOffIcon : VolumeHighIcon} size={11} />
             </span>
           {/if}
         </button>
@@ -1578,7 +1637,7 @@
     {/if}
   </div>
   {/if}
-</header>
+</div>
 
 {#if drag.ghost !== null}
   {@const held = tabs.tabs().find((tab) => tab.id === drag.ghost?.id)}
@@ -1718,7 +1777,7 @@
           class="topbar-ctx-input"
           bind:value={renameGroupDraft}
           placeholder="Grup adı…"
-          autofocus
+          {@attach (input) => input.focus()}
         />
         <button type="submit" class="topbar-ctx-save">Kaydet</button>
       </form>
@@ -1925,8 +1984,8 @@
     display: none;
   }
 
-  .topbar-tab[data-drop-before] {
-    box-shadow: inset 2px 0 0 #38bdf8;
+  .topbar-group-chip[data-drop-inside] {
+    outline: 2px solid currentColor;
   }
 
   .topbar-tab-strip[data-drop-end]::after {
@@ -2014,6 +2073,11 @@
     background: color-mix(in srgb, var(--color-accent) 18%, var(--color-float));
     color: var(--color-text);
     box-shadow: inset 0 0 0 1px var(--color-accent-soft);
+  }
+
+  .topbar-group-chip[data-drop-before],
+  .topbar-tab[data-drop-before] {
+    box-shadow: inset 2px 0 0 var(--color-accent);
   }
 
   .topbar-tab[data-active]::after {
