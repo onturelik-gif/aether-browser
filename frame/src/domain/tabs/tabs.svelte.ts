@@ -10,14 +10,18 @@ import { TabProjectionModel } from "./tabs-model";
 const model = new TabProjectionModel();
 let state = $state.raw<ItemsState>(model.value);
 
-export const tabs = () => state.tabs;
+// Keep focus-only updates out of the sidebar tree and grouping computations.
+const tabRows = $derived(state.tabs);
+const nodeRows = $derived(state.nodes);
+const splitState = $derived(state.split_group);
+export const tabs = () => tabRows;
 export const activeId = () => state.active;
-export const splitGroup = () => state.split_group;
+export const splitGroup = () => splitState;
 export const profile = () => state.profile;
 export const spaces = () => state.spaces;
 export const activeSpaceId = () => state.active_space_id;
 export const activeSpace = () => state.spaces.find((space) => space.id === state.active_space_id);
-export const sidebarNodes = () => state.nodes;
+export const sidebarNodes = () => nodeRows;
 export const activeTab = (): TabView | undefined =>
   state.tabs.find((tab) => tab.id === state.active);
 
@@ -118,7 +122,7 @@ export const close = (id: string) => void commands.tabsClose(id);
 /** The window's one tab, with nothing open in it yet. Closing it would only
  *  put another empty tab in its place, so it offers no close. */
 export const loneNewTab = (id: string) => {
-  const all = state.tabs;
+  const all = tabRows;
   const tab = all.length === 1 ? all[0] : undefined;
   return tab?.id === id && !tab.url && !tab.failure && (tab.content ?? "web") === "web";
 };

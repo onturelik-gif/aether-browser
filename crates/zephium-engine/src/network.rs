@@ -25,9 +25,9 @@ pub(crate) fn current() -> Option<ProxyServer> {
 /// them for as long as its browser process runs.
 #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 pub(crate) fn browser_arguments() -> String {
-    let mut arguments = String::from(
-        "--disable-features=msWebOOUI,msPdfOOUI --disable-direct-composition-video-overlays --enable-quic --enable-gpu-rasterization --disable-background-networking --renderer-process-limit=8 --disk-cache-size=268435456 --js-flags=--max-old-space-size=512",
-    );
+    // Let WebView2 size renderers and JS heaps for the workload and choose
+    // its video composition path. Keep the page environment's UI overrides.
+    let mut arguments = String::from("--disable-features=msWebOOUI,msPdfOOUI");
     if let Some(proxy) = current() {
         arguments.push(' ');
         arguments.push_str(&proxy.browser_argument());

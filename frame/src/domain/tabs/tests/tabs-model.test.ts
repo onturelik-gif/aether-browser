@@ -62,6 +62,32 @@ describe("tab projection admission", () => {
     expect(model.value.active).toBe("b");
   });
 
+  it("reuses rows for focus changes but admits group edits and reordering", () => {
+    const first = snapshot(3, [tab("a", 1), tab("b", 2)], "a");
+    first.nodes.push({
+      id: "g",
+      parent_id: null,
+      section: "today",
+      kind: { type: "folder", name: "Docs", collapsed: false },
+    });
+    const model = new TabProjectionModel(first);
+    model.applySnapshot({
+      ...structuredClone(first),
+      projection_revision: revision(4),
+      active: "b",
+    });
+    expect(model.value.active).toBe("b");
+    expect(model.value.tabs).toBe(first.tabs);
+    expect(model.value.nodes).toBe(first.nodes);
+    const edited = structuredClone(first);
+    edited.projection_revision = revision(5);
+    edited.nodes[0]!.kind = { type: "folder", name: "Docs", collapsed: true };
+    edited.tabs.reverse();
+    model.applySnapshot(edited);
+    expect(model.value.nodes).toEqual(edited.nodes);
+    expect(model.value.tabs.map((row) => row.id)).toEqual(["b", "a"]);
+  });
+
   it("accepts only strictly newer full snapshots", () => {
     const model = new TabProjectionModel();
     const current = snapshot(3, [tab("a", 1)], "a");

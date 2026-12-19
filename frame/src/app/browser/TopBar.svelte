@@ -124,9 +124,8 @@
   function revealActiveTab() {
     const id = activeId;
     if (!id || !tabStripEl) return;
-    const el = Array.from(tabStripEl.querySelectorAll<HTMLElement>("[data-topbar-tab]")).find(
-      (row) => row.dataset.topbarTab === id,
-    );
+    if (tabStripEl.scrollWidth <= tabStripEl.clientWidth) return;
+    const el = tabStripEl.querySelector<HTMLElement>(`[data-topbar-tab="${CSS.escape(id)}"]`);
     el?.scrollIntoView({ inline: "nearest", block: "nearest", behavior: "instant" });
   }
 

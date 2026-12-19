@@ -260,7 +260,10 @@ function autoGroupBySite(units: SidebarDisplayUnit[]): SidebarDisplayUnit[] {
     }
   }
 
+  const descendantCounts = new Map<string, number>();
   function countDescendants(id: string, seen = new Set<string>()): number {
+    const cached = descendantCounts.get(id);
+    if (cached !== undefined) return cached;
     if (seen.has(id)) return 0;
     seen.add(id);
     const kids = childrenByParent.get(id);
@@ -269,6 +272,7 @@ function autoGroupBySite(units: SidebarDisplayUnit[]): SidebarDisplayUnit[] {
     for (const kid of kids) {
       total += 1 + countDescendants(kid.tab.id, seen);
     }
+    descendantCounts.set(id, total);
     return total;
   }
 

@@ -20,6 +20,30 @@ export function initialItemsState(): ItemsState {
   };
 }
 
+function sameNodes(a: ItemsState["nodes"], b: ItemsState["nodes"]) {
+  return (
+    a.length === b.length &&
+    a.every((node, index) => {
+      const other = b[index]!;
+      if (
+        node.id !== other.id ||
+        node.parent_id !== other.parent_id ||
+        node.section !== other.section
+      )
+        return false;
+      const left = node.kind;
+      const right = other.kind;
+      if (left.type === "tab") return right.type === "tab" && left.tab_id === right.tab_id;
+      return (
+        right.type === "folder" &&
+        left.name === right.name &&
+        left.color === right.color &&
+        left.collapsed === right.collapsed
+      );
+    })
+  );
+}
+
 /**
  * Framework-free projection admission for privileged browser chrome.
  *
@@ -57,12 +81,24 @@ export class TabProjectionModel {
     }
     // Native keeps an unchanged tab's revision; keeping its object too means
     // a tab switch re-renders only the rows that changed.
-    const kept = new Map(this.#state.tabs.map((tab) => [tab.id, tab]));
-    const tabs = candidate.tabs.map((tab) => {
-      const previous = kept.get(tab.id);
-      return previous?.projection_revision === tab.projection_revision ? previous : tab;
-    });
-    this.#state = { ...candidate, tabs };
+    const previous = this.#state;
+    let tabs = previous.tabs;
+    if (
+      tabs.length !== candidate.tabs.length ||
+      candidate.tabs.some(
+        (tab, index) =>
+          tab.id !== tabs[index]!.id ||
+          tab.projection_revision !== tabs[index]!.projection_revision,
+      )
+    ) {
+      const kept = new Map(previous.tabs.map((tab) => [tab.id, tab]));
+      tabs = candidate.tabs.map((tab) => {
+        const old = kept.get(tab.id);
+        return old?.projection_revision === tab.projection_revision ? old : tab;
+      });
+    }
+    const nodes = sameNodes(previous.nodes, candidate.nodes) ? previous.nodes : candidate.nodes;
+    this.#state = { ...candidate, tabs, nodes };
     return true;
   }
 
