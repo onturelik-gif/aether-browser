@@ -1,7 +1,6 @@
 <script lang="ts">
   import {
     Folder01Icon,
-    ArrowRight01Icon,
     Edit02Icon,
     Globe02Icon,
   } from "@hugeicons/core-free-icons";
@@ -24,7 +23,6 @@
 
   let {
     name,
-    depth,
     expanded = true,
     ontoggle,
     motionKey,

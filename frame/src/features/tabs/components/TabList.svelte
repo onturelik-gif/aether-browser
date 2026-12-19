@@ -61,7 +61,6 @@
 
   // Detect newly opened background tabs and show a brief subtle tooltip.
   let seenTabIds: Set<string> | null = null;
-  let bgToast = $state<string | null>(null);
   let bgHighlightId = $state<string | null>(null);
   let bgToastTimer: ReturnType<typeof setTimeout> | null = null;
 

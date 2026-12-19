@@ -47,8 +47,8 @@
             size={30}
             view={identityAvatar(
               profiles.current(),
-              initials(account.email, account.name),
-              avatarUrl(account.avatar),
+              initials(account?.email, account?.name),
+              avatarUrl(account?.avatar ?? null),
             )}
           />{:else}<img class="mark" src="/zephium-icon.png" alt="" />{/if}<span class="copy"
           ><strong>{title}</strong><small>{detail}</small></span

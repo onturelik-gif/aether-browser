@@ -226,6 +226,7 @@
           {@const displayVol = player.muted ? 0 : volume}
           <div
             class="media-vol-wrap"
+            role="group"
             data-open={volOpen || undefined}
             onpointerenter={openVol}
             onpointerleave={closeVol}

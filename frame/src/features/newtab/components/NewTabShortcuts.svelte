@@ -99,7 +99,7 @@
     ];
     let h = 0;
     for (let i = 0; i < name.length; i++) h = (h * 31 + name.charCodeAt(i)) >>> 0;
-    return palette[h % palette.length];
+    return palette[h % palette.length]!;
   }
 
   function openShortcut(item: Shortcut) {
@@ -159,7 +159,7 @@
     if (from !== -1 && to !== -1) {
       const next = [...items];
       const [moved] = next.splice(from, 1);
-      next.splice(to, 0, moved);
+      if (moved) next.splice(to, 0, moved);
       save(next);
     }
     dragId = null;
@@ -323,14 +323,13 @@
     <div
       class="ntp-modal-backdrop"
       role="presentation"
-      onclick={() => {
-        adding = false;
+      onclick={(event) => {
+        if (event.target === event.currentTarget) adding = false;
       }}
     >
       <form
         class="ntp-modal"
         onsubmit={submitAdd}
-        onclick={(e) => e.stopPropagation()}
       >
         <h3 class="ntp-modal-title">Kısayol Ekle</h3>
         <label class="ntp-field">

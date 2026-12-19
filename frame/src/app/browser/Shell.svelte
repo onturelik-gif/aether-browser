@@ -17,7 +17,6 @@
   import "./aether-polish.css";
   import RenderBoundary from "$shared/ui/RenderBoundary";
   import { loadClearSiteData, loadSettings } from "$features/settings";
-  import { EssentialTile } from "$features/essentials";
   import FreeFavoritesGrid from "$features/essentials/components/FreeFavoritesGrid.svelte";
   import { AddressField, SiteDetails, SiteHead, findInPage } from "$features/address";
   import { SidebarPagePermission } from "$features/permissions";
@@ -32,7 +31,6 @@
   import { sidebarTree } from "$features/tabs";
   import { hydrateTabLineage, recordTabLineage } from "$features/tabs/lib/tab-lineage.svelte";
   import { SidebarBody } from "$features/tabs";
-  import { TabList } from "$features/tabs";
   import { TabRail } from "$features/tabs";
   import { loadNavigationError, loadTabCapacityState } from "$features/tabs";
   import { selectionGlide } from "$features/tabs";
@@ -291,7 +289,6 @@
   // Until the row has been measured, the column's own width stands in for
   // it, so the first frame is already split the way the measured one will be.
   let besideRoom = $derived(sitesWidth || Math.max(0, sidebarWidth() - SHELF_LEAD));
-  let beside = $derived(sidebarWidth() >= 180 ? 2 : Math.max(1, Math.floor((besideRoom + TILE_GAP) / (TILE_FLOOR + TILE_GAP))));
   let dockColumns = $derived(
     sidebarWidth() >= 180 ? 3 : Math.max(1, Math.floor((besideRoom + SHELF_LEAD + TILE_GAP) / (TILE_FLOOR + TILE_GAP))),
   );
@@ -327,11 +324,6 @@
     });
   });
   let tree = $derived(sidebarTree(tabs.sidebarNodes(), tabs.tabs()));
-  let aboveCount = $derived(
-    dockColumns > 0 ? Math.floor(tree.favorites.length / dockColumns) * dockColumns : 0,
-  );
-  let keptAbove = $derived(tree.favorites.slice(0, aboveCount));
-  let keptBeside = $derived(tree.favorites.slice(aboveCount));
   // The rail shows one flat list. Folders and split grouping are shapes that
   // need labels, so they stay in the expanded body.
   let railTabs = $derived(

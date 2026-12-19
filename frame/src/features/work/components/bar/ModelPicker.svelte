@@ -67,7 +67,6 @@
     void accountSession.retain();
     return () => accountSession.release();
   });
-  const account = $derived(accountSession.account());
   /** Hosted models this server offers to someone not yet signed in. */
   const hostedOffer = false;
 

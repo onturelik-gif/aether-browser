@@ -131,7 +131,7 @@
         class="vault-input"
         placeholder="Özel alan şifresi…"
         bind:value={pinInput}
-        autofocus
+        {@attach (input) => input.focus()}
       />
       <div class="vault-actions">
         <button type="submit" class="vault-btn primary" disabled={busy}>Aç</button>
@@ -146,7 +146,7 @@
           class="vault-input"
           placeholder="Mevcut şifre…"
           bind:value={currentPinInput}
-          autofocus
+          {@attach (input) => input.focus()}
         />
       {/if}
       <input
@@ -154,7 +154,7 @@
         class="vault-input"
         placeholder={locked ? "Yeni şifre…" : "Şifre belirle…"}
         bind:value={pinInput}
-        autofocus={!locked}
+        {@attach (input) => { if (!locked) input.focus() }}
       />
       <div class="vault-actions">
         <button type="submit" class="vault-btn primary" disabled={busy}>Kaydet</button>
@@ -180,7 +180,7 @@
         class="vault-input"
         placeholder="Kaldırmak için mevcut şifre…"
         bind:value={currentPinInput}
-        autofocus
+        {@attach (input) => input.focus()}
       />
       <div class="vault-actions">
         <button type="submit" class="vault-btn danger" disabled={busy}>Şifreyi Kaldır</button>

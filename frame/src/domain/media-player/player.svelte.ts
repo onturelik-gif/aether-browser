@@ -47,7 +47,7 @@ export function init(): Promise<void> {
       } else if (held) {
         // Keep the player persistent while its tab is still open in background
         // (prevents vanishing on brief pause/hover/buffering).
-        const tabStillOpen = tabs.items().some((t) => t.id === held!.view.tab_id);
+        const tabStillOpen = tabs.tabs().some((t) => t.id === held!.view.tab_id);
         if (tabStillOpen && dismissedTabId !== held.view.tab_id) {
           held = {
             view: { ...held.view, playing: false },
