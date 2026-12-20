@@ -2503,6 +2503,13 @@ impl Hub {
     /// profile keeps its history, bookmarks and settings. A store left in
     /// recovery could otherwise never open again.
     pub(crate) fn set_aside_recovery(&mut self) -> rusqlite::Result<Option<PathBuf>> {
+        self.restart_preserving(None)
+    }
+
+    fn restart_preserving(
+        &mut self,
+        validated: Option<SessionState>,
+    ) -> rusqlite::Result<Option<PathBuf>> {
         let Some(reason) = self.recovery_required.clone() else {
             return Err(invalid_data("no session recovery is pending"));
         };
@@ -2539,7 +2546,26 @@ impl Hub {
             ),
             _ => None,
         };
-        let mut restarted = restarted_session(&self.registry, preserved.as_deref());
+        // Only carry items from a successfully decoded, registry-checked session.
+        // Never revive the active page, split layout or temporary browsing tabs.
+        let mut restarted = if let Some(mut state) = validated {
+            state.items.retain(|item| {
+                matches!(
+                    item.placement,
+                    Placement::Favorites { .. }
+                        | Placement::Space {
+                            section: SpaceSection::Pinned,
+                            ..
+                        }
+                )
+            });
+            state.active_item = None;
+            state.splits = None;
+            state.recently_closed.clear();
+            state
+        } else {
+            restarted_session(&self.registry, preserved.as_deref())
+        };
         super::work_composer::recover_spaces(&self.meta, &mut restarted)?;
         self.recovery_required = None;
         if let Err(error) = self.save(&restarted) {
@@ -2553,10 +2579,11 @@ impl Hub {
 
     pub(crate) fn set_aside_startup_session(&mut self) -> rusqlite::Result<Option<PathBuf>> {
         if self.recovery_required.is_none() {
-            if self.load()?.is_none() {
+            let Some(state) = self.load()? else {
                 return Ok(None);
-            }
+            };
             self.quarantine_current_authoritative("repeated incomplete browser startups")?;
+            return self.restart_preserving(Some(state));
         }
         self.set_aside_recovery()
     }

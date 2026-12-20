@@ -1463,11 +1463,21 @@ fn offer_startup_recovery(
     #[cfg(target_os = "windows")] environments: Arc<AtomicU8>,
 ) {
     use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
-    app.dialog().message("Aether did not finish starting on recent attempts. You can open it without restoring tabs. Your saved session will be preserved in a recovery file, and unsent Work drafts will remain available.")
+    use tauri_plugin_dialog::MessageDialogResult;
+    const RESTORE: &str = "Restore tabs";
+    const SAFE: &str = "Open without regular tabs";
+    app.dialog().message("Aether closed before startup finished. Restore the previous session? If a tab prevents startup, open without regular tabs. Favorites and pinned items are kept in readable sessions.")
         .title("Recover Aether startup")
         .kind(MessageDialogKind::Warning)
-        .buttons(MessageDialogButtons::OkCancelCustom("Open without restored tabs".into(), "Close".into()))
-        .show(move |accepted| {
+        .buttons(MessageDialogButtons::YesNoCancelCustom(RESTORE.into(), SAFE.into(), "Close".into()))
+        .show_with_result(move |choice| {
+            let (accepted, skip_tabs) = match choice {
+                MessageDialogResult::Yes | MessageDialogResult::Ok => (true, false),
+                MessageDialogResult::No => (true, true),
+                MessageDialogResult::Custom(label) if label == RESTORE => (true, false),
+                MessageDialogResult::Custom(label) if label == SAFE => (true, true),
+                _ => (false, false),
+            };
             let answer = continuation.clone();
             let close_app = app.clone();
             answer.answer(accepted, move || {
@@ -1475,11 +1485,13 @@ fn offer_startup_recovery(
                 let worker_guard = continuation.clone();
                 let recovered = tauri::async_runtime::spawn_blocking(move || -> Result<_, std::io::Error> {
                     if !worker_guard.available() { return Ok(None); }
-                    let Some((load, _artifact)) = store.set_aside_startup_session() else {
-                        return Err(std::io::Error::other("startup session could not be preserved"));
-                    };
-                    if matches!(load, zephium_core::ports::store::SessionLoad::RecoveryRequired { .. } | zephium_core::ports::store::SessionLoad::Failed) {
-                        return Err(std::io::Error::other("startup session recovery remained unavailable"));
+                    if skip_tabs {
+                        let Some((load, _artifact)) = store.set_aside_startup_session() else {
+                            return Err(std::io::Error::other("startup session could not be preserved"));
+                        };
+                        if matches!(load, zephium_core::ports::store::SessionLoad::RecoveryRequired { .. } | zephium_core::ports::store::SessionLoad::Failed) {
+                            return Err(std::io::Error::other("startup session recovery remained unavailable"));
+                        }
                     }
                     let attempt = match attempt { Some(attempt) => attempt, None => startup_recovery::recover_marker_after_choice(&data_dir)? };
                     Ok(Some((store, data_dir, attempt)))

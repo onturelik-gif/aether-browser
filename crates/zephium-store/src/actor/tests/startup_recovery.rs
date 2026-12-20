@@ -37,8 +37,11 @@ fn composer(
 fn explicit_startup_recovery_preserves_exact_session_and_drafts_without_restoring_tabs() {
     let dir = tempfile::tempdir().unwrap();
     let store = SqliteStore::open(dir.path()).unwrap();
-    let state = sample();
+    let mut state = sample();
     let space = state.spaces[0].id;
+    let mut favorite = tab(41, space, "https://favorite.example/");
+    favorite.placement = Placement::Favorites { space };
+    state.items.insert(0, favorite.clone());
     store.save_session(state.clone());
     assert!(store.flush());
     let kept = composer(&store, space, Some(WorkRevision::INITIAL));
@@ -58,7 +61,10 @@ fn explicit_startup_recovery_preserves_exact_session_and_drafts_without_restorin
         panic!("expected recovered state");
     };
     assert!(!state.items.is_empty());
-    assert!(recovered.items.is_empty());
+    let expected = vec![favorite, state.items[1].clone(), state.items[2].clone()];
+    assert_eq!(recovered.items, expected);
+    assert_eq!(recovered.active_item, None);
+    assert!(recovered.splits.is_none());
     assert_eq!(recovered.spaces, state.spaces);
     assert_eq!(std::fs::read(artifact.unwrap()).unwrap(), original);
     assert_eq!(composer(&store, space, None), kept);
@@ -67,7 +73,7 @@ fn explicit_startup_recovery_preserves_exact_session_and_drafts_without_restorin
     let SessionLoad::Loaded { state, .. } = store.load_session() else {
         panic!("expected reload");
     };
-    assert!(state.items.is_empty());
+    assert_eq!(state.items, expected);
     assert_eq!(composer(&store, space, None), kept);
 }
 
