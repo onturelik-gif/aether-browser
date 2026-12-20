@@ -10,7 +10,6 @@ import AddressFieldHost from "./AddressFieldHost.svelte";
 
 const native = vi.hoisted(() => ({
   defaultZoom: "100",
-  mode: "default",
   page: null as string | null,
   edit: vi.fn(async () => true),
   answer: vi.fn(async () => ({ accepted: true, operation_id: null })),
@@ -52,8 +51,7 @@ vi.mock("$shared/ipc/bindings", async () => {
     runCommand: async () => ({ accepted: true, operation_id: null }),
     launcherEdit: native.edit,
     tabsAnswerPageRequest: native.answer as never,
-    settingGet: async (key: string) =>
-      key === "zoom.default" ? native.defaultZoom : key === "sidebar.mode" ? native.mode : null,
+    settingGet: async (key: string) => (key === "zoom.default" ? native.defaultZoom : null),
   });
 });
 
@@ -67,12 +65,11 @@ afterEach(() => {
   preferences.dispose();
   native.defaultZoom = "100";
   native.page = null;
-  native.mode = "default";
   native.edit.mockClear();
 });
 
 async function field(
-  props: { compact?: boolean } = {},
+  props: { compact?: boolean; isTopBar?: boolean } = {},
   overrides: Partial<Parameters<typeof tabFixture>[0]> = {},
 ) {
   await tabs.init();
@@ -97,10 +94,8 @@ async function field(
 }
 
 test.each(["top", "default"])("store actions fit the %s address layout", async (mode) => {
-  native.mode = mode;
-  await preferences.init();
   const { screen } = await field(
-    {},
+    { isTopBar: mode === "top" },
     { url: "https://chromewebstore.google.com/detail/test/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" },
   );
   const form = screen.container.querySelector("form")!;
@@ -333,7 +328,6 @@ test("a page behind Settings has none either, and the rail draws no trailing con
   behind.screen.unmount();
 
   native.page = null;
-  native.mode = "default";
   const rail = await field({ compact: true });
   expect(rail.screen.container.querySelector("[data-trailing]")).toBeNull();
 });

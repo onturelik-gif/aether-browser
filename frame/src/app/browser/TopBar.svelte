@@ -1390,7 +1390,7 @@
     </div>
 
     <div class="topbar-address">
-      <AddressField compact={false}>
+      <AddressField isTopBar>
         {#snippet trailing(page)}
           <UtilityTray
             label={page === null

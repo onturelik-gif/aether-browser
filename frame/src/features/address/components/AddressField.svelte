@@ -33,9 +33,11 @@
 
   let {
     compact = false,
+    isTopBar = false,
     trailing,
   }: {
     compact?: boolean;
+    isTopBar?: boolean;
     /** Controls that act on the page, at the far end of the field. Told which
      *  page it is, or null where there is no site to describe. */
     trailing?: Snippet<[SitePage | null]>;
@@ -377,7 +379,6 @@
   let pageRequest = $derived(tabs.activeTab()?.page_request ?? null);
   let pageRequestSerial = $derived(tabs.activeTab()?.page_request_serial ?? 0);
 
-  let isTopBar = $derived(preferences.value("sidebar.mode") === "top");
   let topbarRequestEl = $state<HTMLDivElement | null>(null);
 
   // What appears only on demand is fetched the first time it is wanted, not

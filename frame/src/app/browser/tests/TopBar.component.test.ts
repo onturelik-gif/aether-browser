@@ -18,6 +18,11 @@ const native = vi.hoisted(() => ({
   menu: vi.fn(),
   run: vi.fn(),
 }));
+vi.mock("$domain/webext", async (original) => {
+  const { webext } = await original<typeof import("$domain/webext")>();
+  return { webext: { ...webext, isAvailable: () => true } };
+});
+
 vi.mock("$shared/ipc/bindings", async () => {
   const { mockBindings } = await import("$shared/testing/bindings");
   return mockBindings({
@@ -54,6 +59,47 @@ function project(all: TabView[], active: string, nodes?: SidebarNodeView[]) {
   });
   flushSync();
 }
+
+test.each([720, 1900])("store button stays between tabs and favorites at %ipx", async (width) => {
+  await page.viewport(width, 500);
+  const tab = tabFixture({
+    id: "store",
+    projection_revision: revision(version + 1),
+    url: "https://chromewebstore.google.com/detail/test/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  });
+  const favorite = tabFixture({
+    id: "favorite",
+    title: "Saved page",
+    projection_revision: revision(version + 1),
+  });
+  project([favorite, tab], tab.id, [
+    {
+      id: favorite.id,
+      parent_id: null,
+      section: "favorites",
+      kind: { type: "tab", tab_id: favorite.id },
+    },
+    { id: tab.id, parent_id: null, section: "today", kind: { type: "tab", tab_id: tab.id } },
+  ]);
+  const screen = await render(TopBar, { onSelect: vi.fn(), onSettings: vi.fn() });
+  await frames();
+  const rect = (selector: string) =>
+    screen.container.querySelector(selector)!.getBoundingClientRect();
+  const button = rect("[data-extension-store-install]");
+  const field = rect(".address-field");
+  const row = rect(".topbar-nav-row");
+  expect(button.width).toBeGreaterThan(0);
+  expect(button.left).toBeGreaterThanOrEqual(field.right);
+  expect(button.right).toBeLessThanOrEqual(rect(".topbar-address").right + 1);
+  expect(row.height).toBeLessThanOrEqual(36);
+  for (const control of [button, field]) {
+    expect(control.top).toBeGreaterThanOrEqual(row.top);
+    expect(control.bottom).toBeLessThanOrEqual(row.bottom);
+    expect(control.top).toBeGreaterThanOrEqual(rect(".topbar-tabs-row").bottom);
+    expect(control.bottom).toBeLessThanOrEqual(rect(".topbar-bookmarks-row").top);
+  }
+  await screen.unmount();
+});
 
 function manyTabs() {
   return Array.from({ length: 40 }, (_, i) =>
