@@ -10,15 +10,12 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-/// The process-wide hard ceiling for native webview-like resources: the sum
-/// of every class budget, so no feature can silently consume tab or teardown
-/// capacity.
+/// Fixed-budget views. Extension observers are counted separately because
+/// their lifetime follows explicit user installs, not the tab pool.
 #[cfg(feature = "agentic-browser")]
-pub(super) const MAX_NATIVE_VIEW_RESOURCES: usize =
-    83 + if cfg!(target_os = "windows") { 9 } else { 0 };
+pub(super) const MAX_NATIVE_VIEW_RESOURCES: usize = 83;
 #[cfg(not(feature = "agentic-browser"))]
-pub(super) const MAX_NATIVE_VIEW_RESOURCES: usize =
-    75 + if cfg!(target_os = "windows") { 9 } else { 0 };
+pub(super) const MAX_NATIVE_VIEW_RESOURCES: usize = 75;
 pub(super) const MAX_NATIVE_TEARDOWN_DEBTS: usize = 8;
 #[cfg(feature = "agentic-browser")]
 pub(super) const MAX_AGENT_CONTEXT_RESOURCES: usize = 8;
@@ -42,14 +39,12 @@ impl NativeResourceClass {
     const COUNT: usize = 5 + cfg!(target_os = "windows") as usize;
     #[cfg(not(feature = "agentic-browser"))]
     const COUNT: usize = 4 + cfg!(target_os = "windows") as usize;
-    const ALL: [Self; Self::COUNT] = [
+    const BOUNDED: [Self; Self::COUNT - cfg!(target_os = "windows") as usize] = [
         Self::Tab,
         Self::WarmSpare,
         Self::TeardownDebt,
         #[cfg(feature = "agentic-browser")]
         Self::AgentContext,
-        #[cfg(target_os = "windows")]
-        Self::Extension,
         Self::TransientConstruction,
     ];
 
@@ -75,10 +70,10 @@ impl NativeResourceClass {
             Self::TeardownDebt => MAX_NATIVE_TEARDOWN_DEBTS,
             #[cfg(feature = "agentic-browser")]
             Self::AgentContext => MAX_AGENT_CONTEXT_RESOURCES,
-            // Eight observer pages and one foreground popup. This pool never
+            // One observer per extension and one foreground popup. This pool never
             // borrows tab, Work, warm-spare, or cleanup-debt capacity.
             #[cfg(target_os = "windows")]
-            Self::Extension => 9,
+            Self::Extension => usize::MAX,
             Self::TransientConstruction => 2,
         }
     }
@@ -87,8 +82,8 @@ impl NativeResourceClass {
 const _: () = {
     let mut total = 0;
     let mut index = 0;
-    while index < NativeResourceClass::COUNT {
-        total += NativeResourceClass::ALL[index].limit();
+    while index < NativeResourceClass::BOUNDED.len() {
+        total += NativeResourceClass::BOUNDED[index].limit();
         index += 1;
     }
     assert!(total == MAX_NATIVE_VIEW_RESOURCES);
@@ -159,7 +154,13 @@ impl NativeResourceLedger {
             self.shared.fail();
             return Err(NativeResourceAdmissionError::AccountingInvariant);
         };
-        if state.total >= MAX_NATIVE_VIEW_RESOURCES {
+        #[cfg(target_os = "windows")]
+        let bounded = class != NativeResourceClass::Extension
+            && state.total - state.counts[NativeResourceClass::Extension.index()]
+                >= MAX_NATIVE_VIEW_RESOURCES;
+        #[cfg(not(target_os = "windows"))]
+        let bounded = state.total >= MAX_NATIVE_VIEW_RESOURCES;
+        if bounded {
             return Err(NativeResourceAdmissionError::GlobalExhausted);
         }
         let index = class.index();
@@ -328,7 +329,7 @@ mod tests {
         );
         assert_eq!(NativeResourceClass::TransientConstruction.limit(), 2);
         assert_eq!(
-            NativeResourceClass::ALL
+            NativeResourceClass::BOUNDED
                 .into_iter()
                 .map(NativeResourceClass::limit)
                 .sum::<usize>(),
@@ -336,9 +337,26 @@ mod tests {
         );
     }
 
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn extension_observers_are_accounted_without_consuming_tab_capacity() {
+        let ledger = NativeResourceLedger::default();
+        let observers: Vec<_> = (0..100)
+            .map(|_| ledger.try_acquire(NativeResourceClass::Extension).unwrap())
+            .collect();
+        let tabs: Vec<_> = (0..64)
+            .map(|_| ledger.try_acquire(NativeResourceClass::Tab).unwrap())
+            .collect();
+        assert_eq!(ledger.total(), Some(164));
+        drop(tabs);
+        assert!(!ledger.is_quiescent());
+        drop(observers);
+        assert!(ledger.is_quiescent());
+    }
+
     #[test]
     fn every_class_refuses_its_first_over_limit_admission() {
-        for class in NativeResourceClass::ALL {
+        for class in NativeResourceClass::BOUNDED {
             let ledger = NativeResourceLedger::default();
             let leases = (0..class.limit())
                 .map(|_| ledger.try_acquire(class).expect("within class budget"))
@@ -357,7 +375,7 @@ mod tests {
     fn all_policy_pools_together_stop_at_the_global_ceiling() {
         let ledger = NativeResourceLedger::default();
         let mut leases = Vec::new();
-        for class in NativeResourceClass::ALL {
+        for class in NativeResourceClass::BOUNDED {
             for _ in 0..class.limit() {
                 leases.push(ledger.try_acquire(class).expect("declared global budget"));
             }

@@ -13,14 +13,6 @@ use crate::ids::ItemId;
 
 use super::{ExtensionBrowserSurfaceGeneration, ExtensionRuntimeInstance};
 
-/// One snapshot carries at most one action per installed extension.
-pub const MAX_EXTENSION_INSTALLS_PER_PROFILE: usize = 64;
-/// Each running extension on Windows keeps a hidden WebView2 page of its own.
-pub const WINDOWS_RUNNING_EXTENSIONS: usize = 8;
-/// Stable settlement reason used to retry Windows admission after a slot opens.
-pub const WINDOWS_EXTENSION_CAPACITY_MESSAGE: &str =
-    "This Windows build supports eight running extensions.";
-
 /// Toolbar icons are rasterized once at the exact size consumed by privileged
 /// chrome. Fixed-size RGBA avoids retaining native image graphs or accepting
 /// attacker-controlled encoded image dimensions in Shell state.
@@ -129,15 +121,11 @@ impl ExtensionActionSnapshot {
         surface_generation: ExtensionBrowserSurfaceGeneration,
         actions: Vec<ExtensionActionState>,
     ) -> Result<Self, ExtensionActionError> {
-        if actions.len() > MAX_EXTENSION_INSTALLS_PER_PROFILE {
-            return Err(ExtensionActionError::TooManyActions);
-        }
-        let valid = actions.iter().enumerate().all(|(index, action)| {
+        let mut seen = std::collections::HashSet::new();
+        let valid = actions.iter().all(|action| {
             action.runtime().profile() == profile
                 && action.scope() == ExtensionActionScope::Tab(tab)
-                && actions[index + 1..]
-                    .iter()
-                    .all(|other| other.runtime() != action.runtime())
+                && seen.insert(action.runtime())
         });
         if !valid {
             return Err(ExtensionActionError::InvalidSnapshot);
@@ -431,7 +419,6 @@ pub enum ExtensionActionError {
     InvalidIcon,
     UnreadBadgeWithoutText,
     InvalidPopupAnchor,
-    TooManyActions,
     InvalidSnapshot,
 }
 
@@ -567,6 +554,35 @@ mod tests {
             false,
         )
         .unwrap();
+        let many = (1_u128..=100)
+            .map(|id| ExtensionActionState {
+                runtime: ExtensionRuntimeInstance::new(
+                    ProfileId::from(1),
+                    ExtensionInstallId::from(id),
+                    ExtensionRuntimeGeneration::INITIAL,
+                ),
+                ..state.clone()
+            })
+            .collect();
+        assert_eq!(
+            ExtensionActionSnapshot::new(
+                ProfileId::from(1),
+                ItemId::from(3),
+                ExtensionBrowserSurfaceGeneration::INITIAL,
+                many
+            )
+            .unwrap()
+            .actions()
+            .len(),
+            100
+        );
+        assert!(ExtensionActionSnapshot::new(
+            ProfileId::from(1),
+            ItemId::from(3),
+            ExtensionBrowserSurfaceGeneration::INITIAL,
+            vec![state.clone(), state.clone()]
+        )
+        .is_err());
         let snapshot = ExtensionActionSnapshot::new(
             ProfileId::from(1),
             ItemId::from(3),

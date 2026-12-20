@@ -441,18 +441,6 @@ impl super::EngineHost {
         {
             return Err("Extensions are unavailable in private profiles.".into());
         }
-        // QA admission budget, not a WebView2 limit: five installed extensions
-        // already measured ~406 MiB with one lab page. Keep observer resources
-        // bounded separately from browsing/Work; reserve one slot for a popup.
-        // The measured shared-view tradeoff is in docs/windows-extension-qa.md.
-        if self.windows_extensions.installs.len() >= NativeResourceClass::Extension.limit() - 1
-            && !self
-                .windows_extensions
-                .installs
-                .contains_key(&(profile, load.install))
-        {
-            return Err(zephium_core::extensions::WINDOWS_EXTENSION_CAPACITY_MESSAGE.into());
-        }
         let path = crate::erasure::prepare_profile_directory(&self.profiles_root, profile)
             .map_err(|e| e.to_string())?;
         let environment_bootstrap = self

@@ -481,10 +481,8 @@ impl WebExtensions {
 }
 
 fn push_failure(failures: &mut Vec<(ExtensionInstallId, String)>, entry: &Entry, message: String) {
-    if failures.len() < zephium_core::extensions::MAX_EXTENSION_INSTALLS_PER_PROFILE {
-        if let Some(install) = ExtensionInstallId::parse(&entry.install) {
-            failures.push((install, message));
-        }
+    if let Some(install) = ExtensionInstallId::parse(&entry.install) {
+        failures.push((install, message));
     }
 }
 

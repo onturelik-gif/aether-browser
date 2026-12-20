@@ -16,27 +16,27 @@ fn load(seed: u128) -> WebExtensionLoad {
 }
 
 #[test]
-fn capacity_admission_is_stable_and_retries_after_disable_or_remove() {
+fn all_enabled_extensions_load_in_order_without_reloading_on_disable_or_remove() {
     for remove in [false, true] {
         let (mut shell, engine, screen) = setup();
         shell.handle(Command::Bootstrap);
         let profile = shell.profile_of_item(active_id(&screen)).unwrap();
-        let loads: Vec<_> = (1..=9).rev().map(load).collect();
+        let loads: Vec<_> = (1..=100).rev().map(load).collect();
         shell.set_web_extensions(profile, loads.clone());
         let calls: Vec<_> = engine
             .calls()
             .into_iter()
             .filter(|c| c.starts_with("extension-load"))
             .collect();
-        assert_eq!(calls.len(), 8);
+        assert_eq!(calls.len(), 100);
         for (index, call) in calls.iter().enumerate() {
             assert!(call.ends_with(&ExtensionInstallId::from(index as u128 + 1).to_string()));
         }
         assert!(shell
             .web_extension_status(profile)
             .iter()
-            .any(|(id, status)| *id == ExtensionInstallId::from(9)
-                && matches!(status, super::super::webext::WebExtensionStatus::Failed(_))));
+            .any(|(id, status)| *id == ExtensionInstallId::from(100)
+                && matches!(status, super::super::webext::WebExtensionStatus::Loading)));
         if remove {
             shell.remove_web_extension(profile, load(1));
         } else {
@@ -53,11 +53,11 @@ fn capacity_admission_is_stable_and_retries_after_disable_or_remove() {
             .into_iter()
             .filter(|c| c.starts_with("extension-load"))
             .collect();
-        assert_eq!(calls.len(), 9);
+        assert_eq!(calls.len(), 100);
         assert!(calls
             .last()
             .unwrap()
-            .ends_with(&ExtensionInstallId::from(9).to_string()));
+            .ends_with(&ExtensionInstallId::from(100).to_string()));
     }
 }
 
@@ -154,7 +154,7 @@ fn extension_options_wait_for_browser_return_and_work_from_a_fresh_tab() {
 }
 
 #[test]
-fn replacing_at_capacity_keeps_its_slot_and_does_not_admit_the_waiter() {
+fn only_changed_packages_reload_and_a_failure_does_not_restart_other_extensions() {
     let (mut shell, engine, screen) = setup();
     shell.handle(Command::Bootstrap);
     let profile = shell.profile_of_item(active_id(&screen)).unwrap();
@@ -167,7 +167,7 @@ fn replacing_at_capacity_keeps_its_slot_and_does_not_admit_the_waiter() {
         .into_iter()
         .filter(|c| c.starts_with("extension-load"))
         .collect();
-    assert_eq!(calls.len(), 9);
+    assert_eq!(calls.len(), 10);
     assert!(calls
         .last()
         .unwrap()
@@ -178,7 +178,7 @@ fn replacing_at_capacity_keeps_its_slot_and_does_not_admit_the_waiter() {
             .into_iter()
             .find(|(id, _)| *id == ExtensionInstallId::from(9))
             .map(|(_, status)| status),
-        Some(super::super::webext::WebExtensionStatus::Failed(_))
+        Some(super::super::webext::WebExtensionStatus::Loading)
     ));
     shell.on_web_extension_settled(
         profile,
@@ -194,5 +194,5 @@ fn replacing_at_capacity_keeps_its_slot_and_does_not_admit_the_waiter() {
     assert!(calls
         .last()
         .unwrap()
-        .ends_with(&ExtensionInstallId::from(9).to_string()));
+        .ends_with(&ExtensionInstallId::from(1).to_string()));
 }

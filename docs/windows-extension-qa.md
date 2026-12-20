@@ -120,13 +120,11 @@ view parked on `about:blank` was measured as an alternative:
 Means cover the final 30 seconds of 120-second minimal-lab trials, not the full
 browser (Intel i3-1115G4, Windows 11, WebView2 154). Sharing saved about 44 MiB at
 five extensions but loses asynchronous action notifications while parked, so
-persistent observers stay until a replacement preserves correctness. The
-extension admission budget is a QA limit, not a WebView2 limit.
+persistent observers stay until a replacement preserves correctness. Each enabled extension adds a persistent observer. Test memory use with the intended extension set.
 
 ## Limits
 
-Eight enabled extensions process-wide remains
-provisional. Dark Reader's per-site popup controls are not qualified. On-click
+There is no fixed extension count limit. Dark Reader's per-site popup controls are not qualified. On-click
 access, runtime permission UI, native messaging/desktop companions and MV2 are
 unavailable or unqualified. Work remains separate. Fixture passes do not
 establish compatibility with every store extension.
