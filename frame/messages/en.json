@@ -2953,6 +2953,7 @@
   "webext_sites_remove": "Remove {site}",
   "webext_done": "Done",
   "webext_from_file": "This extension comes from a file, not the Chrome Web Store, and won't be updated automatically.",
+  "webext_install_failed": "Could not complete the extension request. Try again.",
   "webext_drop_failed": "That file couldn't be installed.",
   "settings_enable_passkeys": "Enable passkeys",
   "webext_group_passwords": "Passwords",

@@ -2916,6 +2916,7 @@
   "webext_sites_remove": "{site} sitesini kaldır",
   "webext_done": "Bitti",
   "webext_from_file": "Bu uzantı Chrome Web Store'dan değil, bir dosyadan geliyor ve otomatik olarak güncellenmez.",
+  "webext_install_failed": "Eklenti işlemi tamamlanamadı. Yeniden deneyin.",
   "webext_drop_failed": "Bu dosya yüklenemedi.",
   "settings_enable_passkeys": "Geçiş anahtarlarını etkinleştir",
   "webext_group_passwords": "Parolalar",

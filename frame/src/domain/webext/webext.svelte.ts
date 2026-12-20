@@ -5,7 +5,7 @@ import {
   type WebExtensionStoreButtonState,
   type WebExtensionView,
 } from "$shared/ipc/bindings";
-import { panel_action_failed } from "$shared/i18n/messages/panel_action_failed.js";
+import { webext_install_failed } from "$shared/i18n/messages/webext_install_failed.js";
 import { events } from "$shared/ipc/native-events";
 
 let available = $state<boolean | null>(null);
@@ -134,7 +134,7 @@ async function reviewing(request: () => Promise<Reviewed>): Promise<void> {
       failure = null;
     } else failure = result.error;
   } catch {
-    failure = panel_action_failed();
+    failure = webext_install_failed();
   } finally {
     preparing = false;
   }
@@ -160,7 +160,7 @@ export async function confirm(reviewId: string): Promise<void> {
   try {
     result = await commands.webExtensionConfirm(current.id, current.review_id);
   } catch {
-    if (pendingReview?.review_id === reviewId) failure = panel_action_failed();
+    if (pendingReview?.review_id === reviewId) failure = webext_install_failed();
     return;
   } finally {
     confirming = false;
