@@ -423,7 +423,7 @@
   compact mode it is present and correct but unpainted, and the launcher is the
   visible way to reach it.
 -->
-<form bind:this={form} class="shrink-0" class:pb-2={!compact} onsubmit={submit} role="search">
+<form bind:this={form} class="shrink-0" class:store-inline={isTopBar && !compact && listedId !== null} class:pb-2={!compact && !isTopBar} onsubmit={submit} role="search">
   <!--
     A refused navigation rings the field, following the shared Field
     convention. The message is announced rather than drawn: a block of text
@@ -586,7 +586,7 @@
         role="group"
         aria-label={m.webext_remove_confirm({ name: listedInstalled.name })}
       >
-        <span>{m.webext_remove_confirm({ name: listedInstalled.name })}</span>
+        <span title={listedInstalled.name}>{m.webext_remove_confirm({ name: listedInstalled.name })}</span>
         <Button size="compact" variant="secondary" onclick={() => (removing = false)}
           >{m.webext_keep()}</Button
         >
@@ -603,7 +603,7 @@
       <Button
         variant="secondary"
         size="compact"
-        class="mt-2 w-full"
+        class={isTopBar ? "shrink-0" : "mt-2 w-full"}
         onclick={() => (removing = true)}>{m.webext_store_remove()}</Button
       >
     {/if}
@@ -611,10 +611,10 @@
     <Button
       variant="primary"
       size="compact"
-      class="mt-2 w-full"
+      class={isTopBar ? "shrink-0" : "mt-2 w-full"}
       pending={webext.isInstalling()}
       data-extension-store-install
-      title="Install this extension in Aether"
+      title={m.webext_store_install()}
       onclick={() => {
         const id = tabs.activeId();
         if (id !== null) void webext.prepare(id);
@@ -627,7 +627,7 @@
           : m.webext_store_install()}
     </Button>
     {#if webext.error() !== null && webext.review() === null}
-      <p class="mt-1 text-[11px] leading-4 text-danger" role="alert">{webext.error()}</p>
+      <p class="store-error text-[11px] leading-4 text-danger" title={webext.error() ?? undefined} role="alert">{webext.error()}</p>
     {/if}
   {/if}
   {#if failed}<p id="address-error" role="alert" class="sr-only">{m.browser_nav_failed()}</p>{/if}
@@ -799,6 +799,34 @@
   .store-remove > span {
     flex: 1;
     min-inline-size: 0;
+  }
+
+  .store-inline {
+    display: flex;
+    align-items: center;
+    min-inline-size: 0;
+    gap: 8px;
+  }
+
+  .store-inline .address-field {
+    flex: 1;
+    min-inline-size: 0;
+  }
+
+  .store-inline .store-remove {
+    margin-block-start: 0;
+    max-inline-size: max(55%, 150px);
+  }
+
+  .store-inline .store-remove > span,
+  .store-inline .store-error {
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+  }
+
+  .store-inline .store-error {
+    max-inline-size: 25%;
   }
 
   .popup-notice {

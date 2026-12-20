@@ -10,10 +10,16 @@ import AddressFieldHost from "./AddressFieldHost.svelte";
 
 const native = vi.hoisted(() => ({
   defaultZoom: "100",
+  mode: "default",
   page: null as string | null,
   edit: vi.fn(async () => true),
   answer: vi.fn(async () => ({ accepted: true, operation_id: null })),
 }));
+
+vi.mock("$domain/webext", async (original) => {
+  const { webext } = await original<typeof import("$domain/webext")>();
+  return { webext: { ...webext, isAvailable: () => true } };
+});
 
 vi.mock("$domain/surface", () => ({ surface: { currentPage: () => native.page } }));
 vi.mock("$domain/permissions", () => ({
@@ -46,7 +52,8 @@ vi.mock("$shared/ipc/bindings", async () => {
     runCommand: async () => ({ accepted: true, operation_id: null }),
     launcherEdit: native.edit,
     tabsAnswerPageRequest: native.answer as never,
-    settingGet: async (key: string) => (key === "zoom.default" ? native.defaultZoom : null),
+    settingGet: async (key: string) =>
+      key === "zoom.default" ? native.defaultZoom : key === "sidebar.mode" ? native.mode : null,
   });
 });
 
@@ -60,6 +67,7 @@ afterEach(() => {
   preferences.dispose();
   native.defaultZoom = "100";
   native.page = null;
+  native.mode = "default";
   native.edit.mockClear();
 });
 
@@ -87,6 +95,26 @@ async function field(
   const input = screen.container.querySelector<HTMLInputElement>("[data-zephium-address]")!;
   return { screen, input };
 }
+
+test.each(["top", "default"])("store actions fit the %s address layout", async (mode) => {
+  native.mode = mode;
+  await preferences.init();
+  const { screen } = await field(
+    {},
+    { url: "https://chromewebstore.google.com/detail/test/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" },
+  );
+  const form = screen.container.querySelector("form")!;
+  const action = form.querySelector<HTMLElement>("[data-extension-store-install]")!;
+  const box = form.querySelector(".address-field")!.getBoundingClientRect();
+  const button = action.getBoundingClientRect();
+  if (mode === "top") {
+    expect(button.left).toBeGreaterThanOrEqual(box.right);
+    expect(button.bottom).toBeLessThanOrEqual(box.bottom);
+    expect(form.getBoundingClientRect().height).toBe(box.height);
+  } else {
+    expect(button.top).toBeGreaterThanOrEqual(box.bottom);
+  }
+});
 
 test("a click on a page's address edits it here, and only the shortcut opens the launcher", async () => {
   const { screen, input } = await field();
@@ -305,6 +333,7 @@ test("a page behind Settings has none either, and the rail draws no trailing con
   behind.screen.unmount();
 
   native.page = null;
+  native.mode = "default";
   const rail = await field({ compact: true });
   expect(rail.screen.container.querySelector("[data-trailing]")).toBeNull();
 });
