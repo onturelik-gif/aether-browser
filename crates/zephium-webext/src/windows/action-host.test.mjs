@@ -224,6 +224,11 @@ test('completed chrome.downloads items are reported once for the owning extensio
     byExtensionId: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
   }];
   onChangedListener({id: 8, state: {current: 'complete'}}); // ignored (other extension)
+  for (const [id, byExtensionId, incognito] of [[9, undefined, false], [10, '', false], [11, chrome.runtime.id, true]]) {
+    searchItems = [{id, byExtensionId, incognito, state: 'complete',
+      filename: 'C:\\Downloads\\.zephium-download-test\\payload'}];
+    onChangedListener({id, state: {current: 'complete'}});
+  }
   const completed = messages.filter(m => m.kind === 'download-completed');
   assert.equal(completed.length, 1);
   assert.equal(completed[0].path, 'C:\\Users\\test\\Downloads\\Anasayfa_X_00-00.png');

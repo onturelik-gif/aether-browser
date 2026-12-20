@@ -387,6 +387,16 @@ fn automatically_restarting(reason: COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON) -> b
     )
 }
 
+pub(super) fn internal_download_path(path: &Path) -> bool {
+    path.file_name()
+        .is_some_and(|name| name.eq_ignore_ascii_case("payload"))
+        && path.parent().and_then(Path::file_name).is_some_and(|name| {
+            name.to_string_lossy()
+                .to_ascii_lowercase()
+                .starts_with(".zephium-download-")
+        })
+}
+
 impl Downloads {
     /// Records a download completed natively by Chromium's extension runtime
     /// (`chrome.downloads.download`), which operates at the profile level and
@@ -402,6 +412,9 @@ impl Downloads {
             || self.retired.borrow().contains(&partition.profile())
             || self.work.get() >= MAX_BACKGROUND_WORK
         {
+            return;
+        }
+        if !path.is_absolute() || internal_download_path(&path) {
             return;
         }
         let ext_origin = format!("chrome-extension://{extension_id}");
@@ -1260,6 +1273,14 @@ impl Downloads {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn staging_files_are_not_extension_downloads() {
+        assert!(internal_download_path(Path::new(
+            r"C:\Downloads\.Zephium-download-123\payload"
+        )));
+        assert!(!internal_download_path(Path::new(r"C:\Downloads\payload")));
+    }
 
     #[test]
     fn shell_parses_canonical_downloads_with_unicode_and_spaces() {

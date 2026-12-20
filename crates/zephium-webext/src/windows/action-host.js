@@ -100,7 +100,9 @@
     const reported = new Set();
     const reportDownload = item => {
       if (!item || item.state !== 'complete' || !item.filename || reported.has(item.id)) return;
-      if (item.byExtensionId && item.byExtensionId !== chrome.runtime.id) return;
+      // onChanged is profile-wide. Ordinary downloads belong to the native manager.
+      if (item.byExtensionId !== chrome.runtime.id || item.incognito) return;
+      if (typeof item.filename !== 'string' || item.filename.length > 4096) return;
       reported.add(item.id);
       if (reported.size > 256) reported.delete(reported.values().next().value);
       const rawUrl = typeof item.finalUrl === 'string' && item.finalUrl
@@ -109,7 +111,7 @@
       const url = rawUrl && !rawUrl.startsWith('data:') ? rawUrl.slice(0, 2048) : '';
       chrome.webview.postMessage(JSON.stringify({
         kind: 'download-completed',
-        path: String(item.filename).slice(0, 4096),
+        path: item.filename,
         url
       }));
     };

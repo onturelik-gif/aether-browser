@@ -1,5 +1,6 @@
 <script lang="ts">
   import { untrack } from "svelte";
+  import { SvelteSet } from "svelte/reactivity";
   import {
     Cancel01Icon,
     Delete02Icon,
@@ -16,6 +17,8 @@
   } from "$domain/downloads";
   import type { DownloadView } from "$shared/ipc/bindings";
   import Icon from "$shared/ui/Icon";
+  import { downloadErrors, downloadReason } from "../lib/errors";
+  import * as m from "$shared/i18n/messages";
   import FileGlyph from "./FileGlyph.svelte";
 
   let {
@@ -32,16 +35,16 @@
 
   let session = $state.raw(untrack(() => new DownloadSession(profile)));
   let unseenCompleted = $state(false);
-  let initialized = false;
-  let seenCompleted = new Set<string>();
+  let initialized = $state(false);
+  const seenCompleted = new SvelteSet<string>();
 
   $effect(() => {
-    if (!profile) return;
     const next = new DownloadSession(profile);
     session = next;
     initialized = false;
-    seenCompleted = new Set();
+    seenCompleted.clear();
     unseenCompleted = false;
+    if (!profile) return;
     void next.start().then(() => {
       if (session !== next) return;
       for (const entry of next.entries) {
@@ -71,9 +74,9 @@
   });
 
   $effect(() => {
-    if (!open) return;
+    if (!open || !profile) return;
     unseenCompleted = false;
-    void untrack(() => session.refresh());
+    if (untrack(() => initialized)) void untrack(() => session.reload());
   });
 
   $effect(() => {
@@ -81,9 +84,7 @@
   });
 
   let recent = $derived(
-    session.entries
-      .toSorted((a, b) => Number(b.created_at) - Number(a.created_at))
-      .slice(0, 12),
+    session.entries.toSorted((a, b) => Number(b.created_at) - Number(a.created_at)).slice(0, 12),
   );
   let clearable = $derived(session.entries.some(finished));
 
@@ -94,11 +95,15 @@
       return `İndiriliyor · ${got}${tot}`;
     }
     if (entry.state === "pending") return "Başlatılıyor…";
-    if (entry.state === "paused") return "Duraklatıldı";
+    if (entry.state === "paused")
+      return entry.error ? downloadReason(entry.error, true) : "Duraklatıldı";
     if (entry.state === "completed") return formatDownloadBytes(entry.total ?? entry.received);
     if (entry.state === "cancelled") return "İptal edildi";
-    if (entry.state === "failed" || entry.state === "interrupted") return "Başarısız";
-    return entry.state;
+    if (entry.state === "failed" || entry.state === "interrupted")
+      return entry.error ? downloadReason(entry.error) : "Başarısız";
+    if (entry.state === "held")
+      return entry.insecure ? m.download_held_insecure_prompt() : m.download_held_prompt();
+    return entry.state === "cancelling" ? m.download_cancelling() : m.download_finalizing();
   }
 </script>
 
@@ -122,22 +127,29 @@
         </button>
       {/if}
       {#if onShowAll}
-        <button type="button" class="dl-pop-pill dl-pop-pill-accent" data-dismiss onclick={onShowAll}>
+        <button
+          type="button"
+          class="dl-pop-pill dl-pop-pill-accent"
+          data-dismiss
+          onclick={onShowAll}
+        >
           Tümü
         </button>
       {/if}
     </div>
   </div>
 
-  {#if recent.length === 0}
+  {#if session.error}
+    <p role="alert" class="text-xs text-danger">{downloadErrors[session.error]()}</p>
+  {/if}
+  {#if recent.length === 0 && initialized && !session.error}
     <div class="dl-pop-empty">
       <span class="dl-pop-empty-badge" aria-hidden="true">
         <Icon icon={Download04Icon} size={20} strokeWidth={1.7} />
       </span>
       <span class="dl-pop-empty-title">Henüz indirilen yok</span>
-      <span class="dl-pop-empty-sub">İndirdiğin dosyalar burada görünür</span>
     </div>
-  {:else}
+  {:else if recent.length > 0}
     <ul class="dl-pop-list">
       {#each recent as entry (entry.id)}
         {@const progress = downloadProgress(entry)}
@@ -147,23 +159,32 @@
               type="button"
               class="dl-pop-main"
               title="Dosyayı aç"
+              aria-label={m.download_open_named({ name: entry.filename })}
               disabled={session.busy}
               onclick={() => void session.perform({ kind: "open", id: entry.id })}
             >
               <FileGlyph filename={entry.filename} />
               <span class="dl-pop-meta">
-                <span class="dl-pop-name">{entry.filename}</span>
-                <span class="dl-pop-sub">{statusLine(entry)}</span>
+                <span class="dl-pop-name" title={entry.filename}>{entry.filename}</span>
+                <span class="dl-pop-sub" title={statusLine(entry)}>{statusLine(entry)}</span>
               </span>
             </button>
           {:else}
             <div class="dl-pop-main dl-pop-main-static">
-              <FileGlyph filename={entry.filename} />
+              <FileGlyph
+                filename={entry.filename}
+                alert={entry.state === "held" || !!entry.error}
+              />
               <span class="dl-pop-meta">
-                <span class="dl-pop-name">{entry.filename}</span>
-                <span class="dl-pop-sub">{statusLine(entry)}</span>
+                <span class="dl-pop-name" title={entry.filename}>{entry.filename}</span>
+                <span class="dl-pop-sub" title={statusLine(entry)}>{statusLine(entry)}</span>
                 {#if entry.state === "receiving" || entry.state === "pending"}
-                  <span class="dl-pop-bar">
+                  <span
+                    class="dl-pop-bar"
+                    role="progressbar"
+                    aria-label={m.download_progress({ name: entry.filename })}
+                    aria-valuenow={progress === undefined ? undefined : Math.round(progress * 100)}
+                  >
                     <i
                       style:width={progress === undefined
                         ? "45%"
@@ -176,6 +197,22 @@
           {/if}
 
           <div class="dl-pop-actions">
+            {#if entry.state === "held"}
+              <button
+                type="button"
+                class="dl-pop-pill"
+                disabled={session.busy}
+                onclick={() => void session.perform({ kind: "keep", id: entry.id })}
+                >{m.download_keep()}</button
+              >
+              <button
+                type="button"
+                class="dl-pop-pill"
+                disabled={session.busy}
+                onclick={() => void session.perform({ kind: "discard", id: entry.id })}
+                >{m.download_discard()}</button
+              >
+            {/if}
             {#if entry.state === "completed"}
               <button
                 type="button"
@@ -371,13 +408,6 @@
     line-height: 1.3;
   }
 
-  .dl-pop-empty-sub {
-    font-size: 11.5px;
-    color: var(--color-muted);
-    line-height: 1.35;
-    max-width: 220px;
-  }
-
   .dl-pop-list {
     list-style: none;
     margin: 0;
@@ -474,6 +504,22 @@
     flex: none;
     opacity: 0.72;
     transition: opacity 110ms ease;
+  }
+
+  .dl-pop-row[data-state="held"] {
+    flex-wrap: wrap;
+  }
+
+  .dl-pop-row[data-state="held"] .dl-pop-main {
+    flex-basis: 100%;
+  }
+
+  .dl-pop-row[data-state="held"] .dl-pop-sub {
+    white-space: normal;
+  }
+
+  .dl-pop-row[data-state="held"] .dl-pop-actions {
+    margin-inline-start: auto;
   }
 
   .dl-pop-row:hover .dl-pop-actions,

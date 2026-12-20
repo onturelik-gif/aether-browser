@@ -1,5 +1,19 @@
 use super::*;
 
+// Earlier Windows observers also reported the native staging file. Filter
+// these rows after computing the page cursor, without mutating history.
+fn visible_download(record: &DownloadRecord) -> Option<DownloadView> {
+    #[cfg(target_os = "windows")]
+    if record
+        .destination
+        .as_deref()
+        .is_some_and(platform::internal_download_path)
+    {
+        return None;
+    }
+    Some(record.view())
+}
+
 impl Downloads {
     pub(crate) fn call(
         self: &Rc<Self>,
@@ -28,7 +42,7 @@ impl Downloads {
                 .borrow()
                 .iter()
                 .filter(|(owner, _)| owner.profile() == partition.profile())
-                .map(|(_, record)| record.view())
+                .filter_map(|(_, record)| visible_download(record))
                 .collect();
             records.extend(
                 self.active
@@ -298,7 +312,7 @@ impl Downloads {
                     None
                 };
                 done.finish(DownloadResponse::Page {
-                    entries: records.iter().map(DownloadRecord::view).collect(),
+                    entries: records.iter().filter_map(visible_download).collect(),
                     next,
                     supported: true,
                     cleanup: self.cleanup_status(partition.profile()),

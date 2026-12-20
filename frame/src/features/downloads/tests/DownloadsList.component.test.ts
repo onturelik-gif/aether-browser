@@ -2,6 +2,7 @@ import { expect, test, vi } from "vitest";
 import { page } from "vitest/browser";
 import { render } from "vitest-browser-svelte";
 import type { DownloadCall, DownloadError, DownloadView } from "$shared/ipc/bindings";
+import DownloadsPopover from "../components/DownloadsPopover.svelte";
 import DownloadsList from "../components/DownloadsList.svelte";
 
 const native = vi.hoisted(() => ({
@@ -391,6 +392,24 @@ test("a receiving download can be paused and then resumed, and a pause is not sh
   await page.getByRole("button", { name: "Resume", exact: true }).click();
   expect(native.call).toHaveBeenCalledWith(profile, { kind: "resume", id: base.id });
   await expect.element(page.getByRole("button", { name: "Pause", exact: true })).toBeVisible();
+  await screen.unmount();
+});
+
+test("the shared popover requires a decision before opening a held file", async () => {
+  const profile = "00000000000000000000000001";
+  serving({ ...base, state: "held" }, (call) =>
+    call.kind === "keep" ? { ...base, revision: "00000003", state: "completed" } : null,
+  );
+  const screen = await render(DownloadsPopover, { profile, open: true });
+  await expect
+    .element(page.getByText("This type of file can harm your computer. Keep it?"))
+    .toBeVisible();
+  const open = page.getByRole("button", { name: "Open setup.exe", exact: true });
+  await expect.element(open).not.toBeInTheDocument();
+  await page.getByRole("button", { name: "Keep", exact: true }).click();
+  expect(native.call).toHaveBeenCalledWith(profile, { kind: "keep", id: base.id });
+  await open.click();
+  expect(native.call).toHaveBeenCalledWith(profile, { kind: "open", id: base.id });
   await screen.unmount();
 });
 
