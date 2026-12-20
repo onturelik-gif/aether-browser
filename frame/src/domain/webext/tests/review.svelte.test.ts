@@ -166,3 +166,29 @@ test("access approval can be retried after a failed save", async () => {
   expect(webext.accessRequest()).toBeNull();
   expect(webext.accessError()).toBeNull();
 });
+
+test("rejected install calls release busy state and leave the review cancellable", async () => {
+  const webext = await import("../webext.svelte");
+  native.prepare.mockRejectedValueOnce(new Error("unavailable"));
+  await webext.prepare("tab");
+  expect(webext.isInstalling()).toBe(false);
+  expect(webext.error()).toBeTruthy();
+  native.prepare.mockResolvedValueOnce({ status: "ok", data: review("retry") });
+  await webext.prepare("tab");
+  native.confirm.mockRejectedValueOnce(new Error("unavailable"));
+  await webext.confirm("retry");
+  expect(webext.isConfirming()).toBe(false);
+  expect(webext.error()).toBeTruthy();
+  webext.cancel("retry");
+  expect(webext.review()).toBeNull();
+});
+
+test("a rejected list refresh after approval clears the install spinner", async () => {
+  const webext = await import("../webext.svelte");
+  native.prepare.mockResolvedValueOnce({ status: "ok", data: review("approved") });
+  await webext.prepare("tab");
+  native.list.mockRejectedValueOnce(new Error("unavailable"));
+  await webext.confirm("approved");
+  expect(webext.isInstalling()).toBe(false);
+  expect(webext.review()).toBeNull();
+});

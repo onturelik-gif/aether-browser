@@ -5,6 +5,7 @@ import {
   type WebExtensionStoreButtonState,
   type WebExtensionView,
 } from "$shared/ipc/bindings";
+import { panel_action_failed } from "$shared/i18n/messages/panel_action_failed.js";
 import { events } from "$shared/ipc/native-events";
 
 let available = $state<boolean | null>(null);
@@ -101,8 +102,8 @@ export async function answerAccess(allowed: boolean): Promise<void> {
 }
 
 export async function refresh(): Promise<void> {
-  const result = await commands.webExtensionList();
-  if (result.status === "ok") {
+  const result = await commands.webExtensionList().catch(() => null);
+  if (result?.status === "ok") {
     available = true;
     installed = result.data;
     if (settling !== null && named(settling)?.state !== "starting") settling = null;
@@ -126,12 +127,17 @@ async function reviewing(request: () => Promise<Reviewed>): Promise<void> {
   if (preparing) return;
   preparing = true;
   failure = null;
-  const result = await request();
-  preparing = false;
-  if (result.status === "ok") {
-    pendingReview = result.data;
-    failure = null;
-  } else failure = result.error;
+  try {
+    const result = await request();
+    if (result.status === "ok") {
+      pendingReview = result.data;
+      failure = null;
+    } else failure = result.error;
+  } catch {
+    failure = panel_action_failed();
+  } finally {
+    preparing = false;
+  }
 }
 
 export const prepare = (tabId: string) => reviewing(() => commands.webExtensionPrepare(tabId));
@@ -150,8 +156,15 @@ export async function confirm(reviewId: string): Promise<void> {
   const current = pendingReview;
   if (current === null || current.review_id !== reviewId || confirming) return;
   confirming = true;
-  const result = await commands.webExtensionConfirm(current.id, current.review_id);
-  confirming = false;
+  let result;
+  try {
+    result = await commands.webExtensionConfirm(current.id, current.review_id);
+  } catch {
+    if (pendingReview?.review_id === reviewId) failure = panel_action_failed();
+    return;
+  } finally {
+    confirming = false;
+  }
   if (result.status === "ok") {
     if (pendingReview?.review_id === current.review_id) {
       pendingReview = null;
@@ -168,7 +181,9 @@ export function cancel(reviewId: string): void {
   if (pendingReview?.review_id !== reviewId || confirming) return;
   pendingReview = null;
   failure = null;
-  void commands.webExtensionCancel(reviewId);
+  void commands.webExtensionCancel(reviewId).catch(() => {
+    // Local cancellation has already dismissed the prompt.
+  });
 }
 
 export async function setEnabled(id: string, enabled: boolean): Promise<void> {

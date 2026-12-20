@@ -6,6 +6,17 @@ import "$styles/global.css";
 import WebExtensionAccessPrompt from "../components/WebExtensionAccessPrompt.svelte";
 import WebExtensionReview from "../components/WebExtensionReview.svelte";
 
+const layout = vi.hoisted(() => ({
+  mode: "default",
+  modal: vi.fn(async (_open: boolean) => {}),
+  expand: vi.fn(() => () => {}),
+}));
+vi.mock("$domain/preferences", () => ({ preferences: { value: () => layout.mode } }));
+vi.mock("$shared/ipc/bindings", async () => {
+  const { mockBindings } = await import("$shared/testing/bindings");
+  return mockBindings({ chromeModal: layout.modal });
+});
+
 const copy = vi.hoisted(() => ({ localized: false }));
 vi.mock("$shared/i18n/messages", async (importOriginal) => {
   const messages = await importOriginal<Record<string, unknown>>();
@@ -41,7 +52,7 @@ vi.mock("$domain/webext", () => ({
 vi.mock("$session/sidebar-mode.svelte", () => ({
   COMPACT_WIDTH: 48,
   effectiveWidth: () => 320,
-  expandBriefly: () => () => {},
+  expandBriefly: layout.expand,
   hasPanel: () => false,
 }));
 
@@ -49,6 +60,7 @@ afterEach(() => {
   vi.clearAllMocks();
   actions.accessError.mockReturnValue(null);
   copy.localized = false;
+  layout.mode = "default";
 });
 
 const review: Review = {
@@ -64,10 +76,26 @@ const review: Review = {
   from_file: false,
 };
 
+test("top mode moves the native page away until the review unmounts", async () => {
+  layout.mode = "top";
+  const screen = await render(WebExtensionReview, { review });
+  await expect.poll(() => layout.modal.mock.calls).toEqual([[true]]);
+  expect(layout.expand).not.toHaveBeenCalled();
+  const dialog = screen.container.querySelector('[role="alertdialog"]')!;
+  const bounds = dialog.getBoundingClientRect();
+  expect(bounds.left + bounds.width / 2).toBeCloseTo(innerWidth / 2, 0);
+  await userEvent.click(page.getByRole("button", { name: "Add", exact: true }));
+  expect(actions.confirm).toHaveBeenCalledExactlyOnceWith(review.review_id);
+  await screen.unmount();
+  await expect.poll(() => layout.modal.mock.calls).toEqual([[true], [false]]);
+});
+
 test("approval sends the nonce of the displayed review", async () => {
   render(WebExtensionReview, { review });
   await userEvent.click(page.getByRole("button", { name: "Add", exact: true }));
   expect(actions.confirm).toHaveBeenCalledExactlyOnceWith("displayed-review");
+  expect(layout.expand).toHaveBeenCalledOnce();
+  expect(layout.modal).not.toHaveBeenCalled();
 });
 
 test("Escape cancels only the displayed review", async () => {
@@ -84,7 +112,7 @@ test("limitations wait behind one line, apart from the access it asks for", asyn
       limitations: ["Can't show its side panel"],
     },
   });
-  const limits = page.getByRole("button", { name: "Some features may not work in Zephium" });
+  const limits = page.getByRole("button", { name: "Some features may not work in Aether" });
   await expect.element(limits).toHaveAttribute("aria-expanded", "false");
   await expect.element(page.getByText("Can't show its side panel")).not.toBeInTheDocument();
   await limits.click();
@@ -94,7 +122,7 @@ test("limitations wait behind one line, apart from the access it asks for", asyn
 test("no limitations adds no section", async () => {
   render(WebExtensionReview, { review });
   await expect
-    .element(page.getByText("Some features may not work in Zephium"))
+    .element(page.getByText("Some features may not work in Aether"))
     .not.toBeInTheDocument();
 });
 

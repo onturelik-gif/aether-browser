@@ -1,6 +1,8 @@
 <script lang="ts">
   import type { Snippet } from "svelte";
-  import { onDestroy } from "svelte";
+  import { untrack } from "svelte";
+  import { holdChromeModal } from "$domain/surface";
+  import { preferences } from "$domain/preferences";
   import {
     COMPACT_WIDTH,
     effectiveWidth,
@@ -16,15 +18,15 @@
 
   const INSET = 8;
 
-  // The page is a native view drawn over the window, so a prompt in the
-  // middle of it would sit underneath. It belongs to the sidebar instead: at
-  // rail width the full column opens for it and folds away after, and beside
-  // an open tool it covers the tool's panel.
-  const beside = hasPanel();
-  const restore = beside ? () => {} : expandBriefly();
-  onDestroy(restore);
-
-  const left = beside ? COMPACT_WIDTH + INSET : INSET;
+  // In top mode there is no sidebar beside the native page. Keep the page
+  // off the stage for the lifetime of this prompt, including access requests.
+  const top = $derived(preferences.value("sidebar.mode") === "top");
+  const beside = $derived(!top && hasPanel());
+  const left = $derived(beside ? COMPACT_WIDTH + INSET : INSET);
+  $effect(() => {
+    if (top) return holdChromeModal();
+    if (!beside) return untrack(() => expandBriefly());
+  });
 </script>
 
 <div
@@ -33,8 +35,9 @@
   aria-labelledby={labelledby}
   aria-describedby={describedby}
   class="sheet prompt-sheet"
-  style:left={`${left}px`}
-  style:width={`${Math.max(effectiveWidth() - left - INSET, 220)}px`}
+  class:centered={top}
+  style:left={top ? undefined : `${left}px`}
+  style:width={top ? undefined : `${Math.max(effectiveWidth() - left - INSET, 220)}px`}
 >
   {@render children()}
 </div>
@@ -64,6 +67,14 @@
     box-shadow: var(--shadow-overlay);
     text-align: start;
     animation: sheet-in var(--motion-slow) var(--ease-out) both;
+  }
+
+  .sheet.centered {
+    left: 50%;
+    width: min(400px, calc(100vw - 32px));
+    translate: -50% -50%;
+    overflow-wrap: anywhere;
+    -webkit-app-region: no-drag;
   }
 
   @keyframes sheet-in {
