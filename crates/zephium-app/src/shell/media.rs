@@ -7,7 +7,7 @@ use super::*;
 use zephium_core::item::TabContent;
 use zephium_core::media::MediaSnapshot;
 use zephium_core::ports::engine::MediaAction;
-use zephium_ipc::{MediaPlayerAction, MediaPlayerView};
+use zephium_ipc::{MediaPlayerAction, MediaPlayerView, ScopedMediaPlayerView};
 
 impl Shell {
     /// A tab began making sound: its media may be worth a player.
@@ -109,8 +109,9 @@ impl Shell {
     /// Sends the player when it differs from what chrome holds. The position
     /// goes out as of now; chrome runs it on from there.
     pub(super) fn project_media_player(&self) {
+        let profile = self.windows.focused().map(|window| window.profile);
         let current = self.media_player_view();
-        let reported = current.as_ref().map(|(view, _)| view.clone());
+        let reported = (profile, current.as_ref().map(|(view, _)| view.clone()));
         {
             let Ok(mut last) = self.presentation.last_media_player.try_borrow_mut() else {
                 return;
@@ -127,7 +128,11 @@ impl Shell {
             view
         });
         self.publish_icons();
-        (self.emit)(Projection::MediaPlayer(view));
+        (self.emit)(Projection::MediaPlayer(ScopedMediaPlayerView {
+            profile_id: profile.map(|id| id.to_string()),
+            projection_revision: format!("{:032x}", self.next_projection_revision()),
+            player: view,
+        }));
     }
 
     /// The player can show a tab of another space; going to it shows that

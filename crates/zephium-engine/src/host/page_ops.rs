@@ -328,15 +328,6 @@ impl EngineHost {
         }
     }
 
-    #[cfg(target_os = "windows")]
-    pub(crate) fn start_screenshot(&self, id: ItemId) {
-        if let Some(view) = self.views.get(&id) {
-            use wry::WebViewExtWindows;
-            if let Ok(core) = unsafe { view.view.controller().CoreWebView2() } {
-                super::page_open::windows_screenshot::start_screenshot_overlay(core);
-            }
-        }
-    }
 }
 
 #[cfg(test)]

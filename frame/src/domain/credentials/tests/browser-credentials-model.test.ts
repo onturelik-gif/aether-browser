@@ -12,7 +12,7 @@ describe("browser credential capability copy", () => {
   });
 
   it("keeps every remaining native state explicit", () => {
-    expect(browserPasskeyStatus("authorized")).toContain("enabled");
+    expect(browserPasskeyStatus("authorized")).toBe("Passkeys are enabled for Aether.");
     expect(browserPasskeyStatus("denied")).toContain("System Settings");
     expect(browserPasskeyStatus("not_determined")).toContain("Enable passkeys");
     expect(browserPasskeyStatus("unknown")).toContain("unavailable");

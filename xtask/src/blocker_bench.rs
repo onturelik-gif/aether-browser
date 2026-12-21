@@ -21,7 +21,7 @@
 //!   cargo build -p zephium-desktop --profile protection-qa --features adblock-qa
 //! ```
 //!
-//! and pass `--zephium target/protection-qa/zephium-desktop` (`.exe` on
+//! and pass `--zephium target/protection-qa/aether-desktop` (`.exe` on
 //! Windows, where PowerShell sets `$env:TAURI_CONFIG` from the same file). A
 //! debug build (`CARGO_PROFILE_DEV_OPT_LEVEL=2`, same command without
 //! `--profile`) is enough for on/off comparisons.

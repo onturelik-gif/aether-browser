@@ -110,6 +110,7 @@ pub(crate) use content_filter::{
 };
 pub(crate) use paint::PaintCover;
 pub use stage::Stage;
+pub(crate) use stage::CaptureVisibility;
 #[cfg(feature = "agentic-browser")]
 pub(crate) use timeout::schedule_content_policy_timeout;
 pub(crate) use timeout::{schedule_browser_timeout, ContentPolicyTimeout};

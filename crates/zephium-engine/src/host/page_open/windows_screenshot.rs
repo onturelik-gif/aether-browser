@@ -1,630 +1,525 @@
-//! Windows WebView2 custom context menu items:
-//! 1. "Web'de ara" for selected text (opens in a new tab grouped under the source tab).
-//! 2. "Ekran görüntüsü al" modern scrolling area / full-page screenshot tool using
-//!    WebView2 CDP `Page.captureScreenshot` with `captureBeyondViewport: true`.
-
+//! Browser-owned Windows screenshot commands, admitted only by a native menu.
 use std::cell::Cell;
+use std::io::Write;
 use std::rc::Rc;
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc,
+};
+use std::time::{Duration, Instant};
 
 use base64::Engine as _;
 use webview2_com::Microsoft::Web::WebView2::Win32::{
     ICoreWebView2, ICoreWebView2ContextMenuItem, ICoreWebView2ContextMenuRequestedEventArgs,
     ICoreWebView2Controller, ICoreWebView2Environment9, ICoreWebView2_2,
-    COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_COMMAND,
+    COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_COMMAND, COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_SUBMENU,
 };
-use windows::core::{Interface, HSTRING, PWSTR};
+use windows::core::{w, Interface, HSTRING, PWSTR};
+use windows::Win32::Foundation::{GlobalFree, HANDLE, HGLOBAL, HWND, RECT};
 use windows::Win32::System::Com::CoTaskMemFree;
+use windows::Win32::System::DataExchange::{
+    CloseClipboard, EmptyClipboard, OpenClipboard, RegisterClipboardFormatW, SetClipboardData,
+};
+use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
+use windows::Win32::UI::Shell::{FOLDERID_Downloads, SHGetKnownFolderPath, KF_FLAG_DEFAULT};
+use windows::Win32::UI::WindowsAndMessaging::{
+    GetAncestor, GetForegroundWindow, IsIconic, IsWindowVisible, GA_ROOT,
+};
 use zephium_core::ids::ItemId;
 use zephium_core::ports::engine::EngineEvent;
 
 use crate::host::{EventPermit, Sink};
+use crate::navigation_epoch::{NavigationActivity, NavigationEpoch, NavigationEpochTracker};
+use crate::platform::windows::CaptureVisibility;
 
-/// Trusted-Types-safe (zero `innerHTML`) modern scrolling screenshot selector.
-/// Resolves with JSON `{"action":"save"|"copy","x":...,"y":...,"width":...,"height":...}`
-/// or `null` if cancelled.
-const SCREENSHOT_OVERLAY_JS: &str = r#"(function(){
-  return new Promise(function(resolve){
-    try {
-      var prev = document.getElementById('__aether_shot_root');
-      if (prev) prev.remove();
+#[path = "windows_screenshot_region.rs"]
+mod region;
 
-      var root = document.createElement('div');
-      root.id = '__aether_shot_root';
-      root.style.cssText = 'position:fixed;inset:0;z-index:2147483647;cursor:crosshair;user-select:none;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;';
+const MENU_TTL: Duration = Duration::from_secs(45);
+const CAPTURE_TTL: Duration = Duration::from_secs(10);
+const MAX_EDGE: u32 = 8_192;
+const MAX_PIXELS: u64 = 24_000_000;
+const MAX_PNG: usize = 32 * 1024 * 1024;
+const MAX_CAPTURE_REPLY: usize = MAX_PNG * 4 / 3 + 1024;
 
-      var veil = document.createElement('div');
-      veil.style.cssText = 'position:fixed;inset:0;background:rgba(8,12,20,0.42);pointer-events:none;transition:opacity 120ms ease;';
-      root.appendChild(veil);
+#[derive(Clone, Copy)]
+enum SinkKind {
+    Copy,
+    Save,
+}
 
-      var sel = document.createElement('div');
-      sel.style.cssText = 'position:fixed;display:none;border:2px solid #38bdf8;border-radius:4px;box-shadow:0 0 0 99999px rgba(8,12,20,0.48),0 0 22px rgba(56,189,248,0.35);pointer-events:none;';
-      root.appendChild(sel);
+#[derive(Clone, Copy)]
+enum CaptureArea {
+    Visible,
+    FullPage,
+    Region,
+}
 
-      var dimBadge = document.createElement('div');
-      dimBadge.style.cssText = 'position:fixed;display:none;padding:4px 9px;border-radius:7px;background:rgba(15,19,28,0.92);color:#e2e8f0;border:1px solid rgba(56,189,248,0.35);font-size:11.5px;font-weight:600;pointer-events:none;font-variant-numeric:tabular-nums;';
-      root.appendChild(dimBadge);
+struct MenuUse {
+    opened: Instant,
+    used: Cell<bool>,
+}
 
-      var topBar = document.createElement('div');
-      topBar.style.cssText = 'position:fixed;top:16px;left:50%;transform:translateX(-50%);display:flex;align-items:center;gap:8px;padding:7px 10px 7px 14px;border-radius:12px;background:rgba(15,19,28,0.92);color:#f1f5f9;border:1px solid rgba(255,255,255,0.14);box-shadow:0 12px 32px rgba(0,0,0,0.48);backdrop-filter:blur(16px);cursor:default;';
-
-      var hint = document.createElement('span');
-      hint.textContent = 'Alan seçmek için sürükle · Aşağı kaydırarak uzun görüntü al';
-      hint.style.cssText = 'font-size:12px;color:#cbd5e1;margin-right:4px;white-space:nowrap;';
-      topBar.appendChild(hint);
-
-      function makeBtn(label, primary) {
-        var b = document.createElement('button');
-        b.type = 'button';
-        b.textContent = label;
-        b.style.cssText = primary
-          ? 'padding:5px 11px;border-radius:8px;border:0;background:linear-gradient(135deg,#0ea5e9,#6366f1);color:#fff;font-size:12px;font-weight:600;cursor:pointer;white-space:nowrap;'
-          : 'padding:5px 10px;border-radius:8px;border:1px solid rgba(255,255,255,0.14);background:rgba(255,255,255,0.07);color:#f1f5f9;font-size:12px;font-weight:550;cursor:pointer;white-space:nowrap;';
-        return b;
-      }
-
-      var btnFull = makeBtn('Tüm Sayfa', false);
-      var btnVis = makeBtn('Görünür Alan', false);
-      var btnCancelTop = makeBtn('İptal', false);
-      topBar.appendChild(btnFull);
-      topBar.appendChild(btnVis);
-      topBar.appendChild(btnCancelTop);
-      root.appendChild(topBar);
-
-      var actions = document.createElement('div');
-      actions.style.cssText = 'position:fixed;display:none;align-items:center;gap:6px;padding:6px 8px;border-radius:11px;background:rgba(15,19,28,0.94);border:1px solid rgba(56,189,248,0.35);box-shadow:0 10px 28px rgba(0,0,0,0.5);backdrop-filter:blur(16px);cursor:default;';
-      var btnCopy = makeBtn('Panoya Kopyala', true);
-      var btnSave = makeBtn('PNG Kaydet', false);
-      var btnRetry = makeBtn('Yeniden Seç', false);
-      var btnCancel = makeBtn('İptal', false);
-      actions.appendChild(btnCopy);
-      actions.appendChild(btnSave);
-      actions.appendChild(btnRetry);
-      actions.appendChild(btnCancel);
-      root.appendChild(actions);
-
-      var dragging = false;
-      var hasBox = false;
-      var startX = 0, startY = 0, endX = 0, endY = 0;
-      var curClientX = 0, curClientY = 0;
-      var scrollRaf = 0;
-      var finished = false;
-
-      function docSize() {
-        var de = document.documentElement, b = document.body;
-        return {
-          w: Math.max(de.scrollWidth, de.clientWidth, b ? b.scrollWidth : 0),
-          h: Math.max(de.scrollHeight, de.clientHeight, b ? b.scrollHeight : 0)
-        };
-      }
-
-      function rect() {
-        var x = Math.min(startX, endX);
-        var y = Math.min(startY, endY);
-        var w = Math.abs(endX - startX);
-        var h = Math.abs(endY - startY);
-        return { x: Math.max(0, x), y: Math.max(0, y), w: w, h: h };
-      }
-
-      function renderBox() {
-        var r = rect();
-        if (r.w < 4 || r.h < 4) {
-          sel.style.display = 'none';
-          dimBadge.style.display = 'none';
-          veil.style.display = 'block';
-          return;
+impl MenuUse {
+    fn new() -> Self {
+        Self {
+            opened: Instant::now(),
+            used: Cell::new(false),
         }
-        veil.style.display = 'none';
-        var vx = r.x - window.scrollX;
-        var vy = r.y - window.scrollY;
-        sel.style.display = 'block';
-        sel.style.left = Math.round(vx) + 'px';
-        sel.style.top = Math.round(vy) + 'px';
-        sel.style.width = Math.round(r.w) + 'px';
-        sel.style.height = Math.round(r.h) + 'px';
-
-        dimBadge.style.display = 'block';
-        dimBadge.textContent = Math.round(r.w) + ' × ' + Math.round(r.h) + ' px';
-        var bx = Math.min(Math.max(vx, 8), window.innerWidth - 120);
-        var by = Math.min(Math.max(vy - 30, 68), window.innerHeight - 36);
-        dimBadge.style.left = Math.round(bx) + 'px';
-        dimBadge.style.top = Math.round(by) + 'px';
-
-        if (!dragging && hasBox) {
-          actions.style.display = 'flex';
-          var ax = Math.min(Math.max(vx + r.w - 310, 12), Math.max(12, window.innerWidth - 330));
-          var ay = vy + r.h + 10;
-          if (ay > window.innerHeight - 54) ay = Math.max(68, vy - 48);
-          actions.style.left = Math.round(ax) + 'px';
-          actions.style.top = Math.round(ay) + 'px';
-        } else {
-          actions.style.display = 'none';
-        }
-      }
-
-      function tickScroll() {
-        scrollRaf = 0;
-        if (!dragging) return;
-        var margin = 64;
-        var dy = 0, dx = 0;
-        if (curClientY > window.innerHeight - margin) {
-          dy = Math.round(((curClientY - (window.innerHeight - margin)) / margin) * 24) + 6;
-        } else if (curClientY < margin) {
-          dy = -Math.round(((margin - curClientY) / margin) * 24) - 6;
-        }
-        if (curClientX > window.innerWidth - margin) {
-          dx = 14;
-        } else if (curClientX < margin) {
-          dx = -14;
-        }
-        if (dx !== 0 || dy !== 0) {
-          window.scrollBy(dx, dy);
-          endX = curClientX + window.scrollX;
-          endY = curClientY + window.scrollY;
-          renderBox();
-        }
-        scrollRaf = requestAnimationFrame(tickScroll);
-      }
-
-      function cleanup() {
-        if (scrollRaf) cancelAnimationFrame(scrollRaf);
-        window.removeEventListener('keydown', onKey, true);
-        window.removeEventListener('scroll', renderBox, true);
-        window.removeEventListener('wheel', onWheel, { passive: true });
-        if (root.parentNode) root.remove();
-      }
-
-      function finish(payload) {
-        if (finished) return;
-        finished = true;
-        cleanup();
-        if (!payload) { resolve(null); return; }
-        requestAnimationFrame(function(){
-          requestAnimationFrame(function(){
-            resolve(JSON.stringify(payload));
-          });
-        });
-      }
-
-      function onKey(e) {
-        if (e.key === 'Escape') {
-          e.preventDefault();
-          e.stopPropagation();
-          finish(null);
-        }
-      }
-
-      function onWheel() {
-        if (dragging) {
-          requestAnimationFrame(function(){
-            endX = curClientX + window.scrollX;
-            endY = curClientY + window.scrollY;
-            renderBox();
-          });
-        }
-      }
-
-      root.addEventListener('mousedown', function(e) {
-        if (e.button !== 0) return;
-        if (topBar.contains(e.target) || actions.contains(e.target)) return;
-        e.preventDefault();
-        dragging = true;
-        hasBox = false;
-        curClientX = e.clientX;
-        curClientY = e.clientY;
-        startX = e.clientX + window.scrollX;
-        startY = e.clientY + window.scrollY;
-        endX = startX;
-        endY = startY;
-        renderBox();
-        if (!scrollRaf) scrollRaf = requestAnimationFrame(tickScroll);
-      });
-
-      window.addEventListener('mousemove', function(e) {
-        if (!dragging) return;
-        curClientX = e.clientX;
-        curClientY = e.clientY;
-        endX = e.clientX + window.scrollX;
-        endY = e.clientY + window.scrollY;
-        renderBox();
-      }, true);
-
-      window.addEventListener('mouseup', function() {
-        if (!dragging) return;
-        dragging = false;
-        if (scrollRaf) { cancelAnimationFrame(scrollRaf); scrollRaf = 0; }
-        var r = rect();
-        hasBox = r.w >= 6 && r.h >= 6;
-        renderBox();
-      }, true);
-
-      function buildPayload(action, r) {
-        var beyond =
-          r.y < window.scrollY - 1 ||
-          r.y + r.h > window.scrollY + window.innerHeight + 1 ||
-          r.x < window.scrollX - 1 ||
-          r.x + r.w > window.scrollX + window.innerWidth + 1;
-        return {
-          action: action,
-          beyond: beyond,
-          x: beyond ? r.x : Math.max(0, r.x - window.scrollX),
-          y: beyond ? r.y : Math.max(0, r.y - window.scrollY),
-          width: r.w,
-          height: r.h,
-          vw: window.innerWidth || 1,
-          vh: window.innerHeight || 1
-        };
-      }
-
-      btnCopy.onclick = function() {
-        finish(buildPayload('copy', rect()));
-      };
-      btnSave.onclick = function() {
-        finish(buildPayload('save', rect()));
-      };
-      btnRetry.onclick = function() {
-        hasBox = false;
-        startX = startY = endX = endY = 0;
-        renderBox();
-      };
-      btnFull.onclick = function() {
-        var s = docSize();
-        finish({ action: 'save', beyond: true, x: 0, y: 0, width: s.w, height: Math.min(s.h, 16000), vw: window.innerWidth || 1, vh: window.innerHeight || 1 });
-      };
-      btnVis.onclick = function() {
-        finish({ action: 'save', beyond: false, x: 0, y: 0, width: window.innerWidth, height: window.innerHeight, vw: window.innerWidth || 1, vh: window.innerHeight || 1 });
-      };
-      btnCancel.onclick = function() { finish(null); };
-      btnCancelTop.onclick = function() { finish(null); };
-
-      window.addEventListener('keydown', onKey, true);
-      window.addEventListener('scroll', renderBox, true);
-      window.addEventListener('wheel', onWheel, { passive: true });
-      (document.body || document.documentElement).appendChild(root);
-    } catch(_) {
-      resolve(null);
     }
-  });
-})();"#;
 
-fn pwstr_to_string(ptr: PWSTR) -> Option<String> {
-    if ptr.is_null() {
+    fn claim(&self, now: Instant, still_presented: bool) -> bool {
+        !self.used.replace(true)
+            && still_presented
+            && now.saturating_duration_since(self.opened) <= MENU_TTL
+    }
+}
+
+#[derive(Clone)]
+struct MenuDocument {
+    source: Rc<Cell<ItemId>>,
+    item: ItemId,
+    permit: EventPermit,
+    token: Arc<AtomicBool>,
+    navigation: NavigationEpochTracker,
+    committed: NavigationEpoch,
+    activity: NavigationActivity,
+    presented: Arc<AtomicBool>,
+    visibility: Rc<CaptureVisibility>,
+    visibility_stamp: u64,
+    controller: ICoreWebView2Controller,
+    owner: HWND,
+    use_once: Rc<MenuUse>,
+}
+
+fn root_window(controller: &ICoreWebView2Controller) -> Option<HWND> {
+    let mut parent = HWND::default();
+    unsafe { controller.ParentWindow(&mut parent) }.ok()?;
+    let root = unsafe { GetAncestor(parent, GA_ROOT) };
+    (!root.0.is_null()).then_some(root)
+}
+
+impl MenuDocument {
+    fn same_logical_document(&self) -> bool {
+        self.visibility.stamp() == Some(self.visibility_stamp)
+            && self.source.get() == self.item
+            && self.permit.matches_token(&self.token)
+            && self.navigation.current_committed() == Some(self.committed)
+            && self.navigation.matches_activity(self.activity)
+    }
+
+    fn same_visible_document(&self) -> bool {
+        if !self.same_logical_document() || !self.presented.load(Ordering::Acquire) {
+            return false;
+        }
+        let mut visible = windows::core::BOOL::default();
+        let mut container = HWND::default();
+        unsafe { self.controller.IsVisible(&mut visible) }.is_ok()
+            && visible.as_bool()
+            && unsafe { self.controller.ParentWindow(&mut container) }.is_ok()
+            && !container.0.is_null()
+            && unsafe { IsWindowVisible(container).as_bool() && !IsIconic(self.owner).as_bool() }
+            && root_window(&self.controller) == Some(self.owner)
+            // Check again after native calls that can re-enter the UI thread.
+            && self.presented.load(Ordering::Acquire)
+            && self.same_logical_document()
+    }
+
+    fn same_live_document(&self) -> bool {
+        self.same_visible_document() && unsafe { GetForegroundWindow() == self.owner }
+    }
+
+    fn still_capturing(&self, began: Instant) -> bool {
+        began.elapsed() <= CAPTURE_TTL && self.same_live_document()
+    }
+}
+
+fn capture_size_allowed(width: u32, height: u32) -> bool {
+    width > 0
+        && height > 0
+        && width <= MAX_EDGE
+        && height <= MAX_EDGE
+        && u64::from(width) * u64::from(height) <= MAX_PIXELS
+}
+
+fn png_is_bounded(bytes: &[u8]) -> bool {
+    if bytes.len() < 29 || bytes.len() > MAX_PNG || &bytes[..16] != b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR"
+    {
+        return false;
+    }
+    let width = u32::from_be_bytes(bytes[16..20].try_into().expect("checked PNG header"));
+    let height = u32::from_be_bytes(bytes[20..24].try_into().expect("checked PNG header"));
+    capture_size_allowed(width, height)
+}
+
+fn viewport_bounds(controller: &ICoreWebView2Controller) -> Option<RECT> {
+    let mut bounds = RECT::default();
+    unsafe { controller.Bounds(&mut bounds) }.ok()?;
+    let width = u32::try_from(bounds.right.checked_sub(bounds.left)?).ok()?;
+    let height = u32::try_from(bounds.bottom.checked_sub(bounds.top)?).ok()?;
+    capture_size_allowed(width, height).then_some(bounds)
+}
+
+fn crop_png(bytes: &[u8], area: region::Region) -> Option<Vec<u8>> {
+    if !png_is_bounded(bytes)
+        || area.left >= area.right
+        || area.top >= area.bottom
+        || area.right > area.viewport_width
+        || area.bottom > area.viewport_height
+    {
         return None;
     }
-    let len = (0..=4096).find(|offset| unsafe { *ptr.0.add(*offset) } == 0)?;
-    let text = String::from_utf16(unsafe { std::slice::from_raw_parts(ptr.0, len) }).ok();
-    unsafe { CoTaskMemFree(Some(ptr.0.cast())) };
-    text
-}
-
-fn show_page_notice(core: &ICoreWebView2, text: &str) {
-    let Ok(literal) = serde_json::to_string(text) else {
-        return;
+    let mut decoder = png::Decoder::new(std::io::Cursor::new(bytes));
+    decoder.set_limits(png::Limits {
+        bytes: MAX_PIXELS as usize * 5,
+    });
+    decoder.set_transformations(png::Transformations::normalize_to_color8());
+    let mut read = decoder.read_info().ok()?;
+    let capacity = read.output_buffer_size()?;
+    if capacity > MAX_PIXELS as usize * 4 {
+        return None;
+    }
+    let mut decoded = vec![0; capacity];
+    let frame = read.next_frame(&mut decoded).ok()?;
+    if !capture_size_allowed(frame.width, frame.height)
+        || frame.bit_depth != png::BitDepth::Eight
+        || !matches!(
+            frame.color_type,
+            png::ColorType::Rgb
+                | png::ColorType::Rgba
+                | png::ColorType::Grayscale
+                | png::ColorType::GrayscaleAlpha
+        )
+    {
+        return None;
+    }
+    // Use the local viewport and PNG dimensions, not CSS/page coordinates.
+    let down = |at: u32, source: u32, target: u32| {
+        (u64::from(at) * u64::from(target) / u64::from(source)) as usize
     };
-    let script = format!(
-        r#"(function(msg){{
-  try {{
-    var old = document.getElementById('__aether_shot_toast');
-    if (old) old.remove();
-    var box = document.createElement('div');
-    box.id = '__aether_shot_toast';
-    box.textContent = msg;
-    box.style.cssText = 'position:fixed;top:18px;left:50%;transform:translate(-50%,-6px);opacity:0;z-index:2147483647;pointer-events:none;padding:8px 15px;border-radius:999px;background:rgba(15,19,28,0.94);color:#f1f5f9;border:1px solid rgba(52,211,153,0.45);box-shadow:0 8px 26px rgba(0,0,0,0.45);font:600 12.5px/1.2 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;backdrop-filter:blur(14px);transition:opacity 160ms ease,transform 180ms ease;';
-    (document.body || document.documentElement).appendChild(box);
-    requestAnimationFrame(function(){{ box.style.opacity='1'; box.style.transform='translate(-50%,0)'; }});
-    setTimeout(function(){{ box.style.opacity='0'; setTimeout(function(){{ if(box.parentNode) box.remove(); }}, 200); }}, 2100);
-  }} catch(_) {{}}
-}})({literal});"#
-    );
-    let _ = unsafe { core.ExecuteScript(&HSTRING::from(script), None) };
+    let up = |at: u32, source: u32, target: u32| {
+        (u64::from(at) * u64::from(target)).div_ceil(u64::from(source)) as usize
+    };
+    let left = down(area.left, area.viewport_width, frame.width);
+    let top = down(area.top, area.viewport_height, frame.height);
+    let right = up(area.right, area.viewport_width, frame.width);
+    let bottom = up(area.bottom, area.viewport_height, frame.height);
+    let samples = frame.color_type.samples();
+    let width = right.checked_sub(left)?;
+    let height = bottom.checked_sub(top)?;
+    let mut crop = Vec::with_capacity(width.checked_mul(height)?.checked_mul(samples)?);
+    for y in top..bottom {
+        let line = y.checked_mul(frame.line_size)?;
+        crop.extend_from_slice(decoded.get(line + left * samples..line + right * samples)?);
+    }
+    let mut out = Vec::new();
+    {
+        let mut writer = png::Encoder::new(&mut out, width as u32, height as u32);
+        writer.set_color(frame.color_type);
+        writer.set_depth(frame.bit_depth);
+        writer.set_compression(png::Compression::Fast);
+        let mut writer = writer.write_header().ok()?;
+        writer.write_image_data(&crop).ok()?;
+        writer.finish().ok()?;
+    }
+    png_is_bounded(&out).then_some(out)
 }
 
-fn save_png_to_downloads(bytes: &[u8]) -> Option<std::path::PathBuf> {
-    let home = std::env::var_os("USERPROFILE")?;
-    let dir = std::path::PathBuf::from(home).join("Downloads");
-    let _ = std::fs::create_dir_all(&dir);
-    let ts = std::time::SystemTime::now()
+struct CaptureRequest {
+    command: serde_json::Value,
+    bounds: Option<RECT>,
+    region: Option<region::Region>,
+}
+
+impl CaptureRequest {
+    fn same_view(&self, doc: &MenuDocument) -> bool {
+        self.bounds
+            .is_none_or(|expected| viewport_bounds(&doc.controller) == Some(expected))
+    }
+    fn viewport(bounds: RECT, region: Option<region::Region>) -> Self {
+        Self {
+            command: serde_json::json!({"format":"png","fromSurface":true}),
+            bounds: Some(bounds),
+            region,
+        }
+    }
+}
+
+fn approved_full_page_params(metrics: &str) -> Option<serde_json::Value> {
+    if metrics.len() > 16_384 {
+        return None;
+    }
+    let reply = serde_json::from_str::<serde_json::Value>(metrics).ok()?;
+    let area = reply.get("cssContentSize")?;
+    // Compositor metrics supply dimensions, never the destination or command.
+    let width = area.get("width")?.as_f64()?.ceil();
+    let height = area.get("height")?.as_f64()?.ceil();
+    if area.get("x")?.as_f64()? != 0.0
+        || area.get("y")?.as_f64()? != 0.0
+        || !(1.0..=f64::from(MAX_EDGE)).contains(&width)
+        || !(1.0..=f64::from(MAX_EDGE)).contains(&height)
+        || !capture_size_allowed(width as u32, height as u32)
+    {
+        return None;
+    }
+    Some(serde_json::json!({
+        "format": "png", "fromSurface": true, "captureBeyondViewport": true,
+        "clip": {"x": 0, "y": 0, "width": width, "height": height, "scale": 1}
+    }))
+}
+
+struct ClipboardGuard;
+impl Drop for ClipboardGuard {
+    fn drop(&mut self) {
+        let _ = unsafe { CloseClipboard() };
+    }
+}
+
+struct ClipboardMemory(HGLOBAL);
+impl Drop for ClipboardMemory {
+    fn drop(&mut self) {
+        if !self.0 .0.is_null() {
+            let _ = unsafe { GlobalFree(Some(self.0)) };
+        }
+    }
+}
+
+fn copy_png(owner: HWND, bytes: &[u8], authorized: impl Fn() -> bool) -> Option<()> {
+    let format = unsafe { RegisterClipboardFormatW(w!("PNG")) };
+    if format == 0 {
+        return None;
+    }
+    let mut mem = ClipboardMemory(unsafe { GlobalAlloc(GMEM_MOVEABLE, bytes.len()) }.ok()?);
+    let dst = unsafe { GlobalLock(mem.0) }.cast::<u8>();
+    if dst.is_null() {
+        return None;
+    }
+    unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), dst, bytes.len()) };
+    let _ = unsafe { GlobalUnlock(mem.0) };
+
+    unsafe { OpenClipboard(Some(owner)) }.ok()?;
+    let _guard = ClipboardGuard;
+    if !authorized() {
+        return None;
+    }
+    unsafe { EmptyClipboard() }.ok()?;
+    unsafe { SetClipboardData(format, Some(HANDLE(mem.0 .0))) }.ok()?;
+    mem.0 = HGLOBAL::default(); // Clipboard owns this movable block now.
+    Some(())
+}
+
+fn save_png(bytes: &[u8], authorized: impl Fn() -> bool) -> Option<()> {
+    use std::os::windows::ffi::OsStringExt;
+    let folder =
+        unsafe { SHGetKnownFolderPath(&FOLDERID_Downloads, KF_FLAG_DEFAULT, None) }.ok()?;
+    if folder.is_null() {
+        return None;
+    }
+    let path = std::path::PathBuf::from(std::ffi::OsString::from_wide(unsafe { folder.as_wide() }));
+    unsafe { CoTaskMemFree(Some(folder.0.cast())) };
+    let stamp = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
-    let path = dir.join(format!("aether-screenshot-{ts}.png"));
-    std::fs::write(&path, bytes).ok()?;
-    Some(path)
+        .ok()?
+        .as_nanos();
+    let file = path.join(format!("aether-screenshot-{stamp}.png"));
+    if !authorized() {
+        return None;
+    }
+    // A click never grants replacement of an existing file.
+    let mut out = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(file)
+        .ok()?;
+    out.write_all(bytes).ok()
 }
 
-fn copy_png_in_page_or_save(core: &ICoreWebView2, b64: &str, bytes: &[u8]) {
-    let Ok(literal) = serde_json::to_string(b64) else {
-        return;
-    };
-    let saved_fallback = bytes.to_vec();
-    let core_clone = core.clone();
-    let script = format!(
-        r#"(async function(b64){{
-  try {{
-    var bin = atob(b64);
-    var arr = new Uint8Array(bin.length);
-    for (var i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
-    var blob = new Blob([arr], {{ type: 'image/png' }});
-    await navigator.clipboard.write([new ClipboardItem({{ 'image/png': blob }})]);
-    return 'ok';
-  }} catch(_) {{
-    return 'fail';
-  }}
-}})({literal})"#
-    );
-    let params = serde_json::json!({
-        "expression": script,
-        "awaitPromise": true,
-        "returnByValue": true
-    })
-    .to_string();
-    let handler =
-        webview2_com::CallDevToolsProtocolMethodCompletedHandler::create(Box::new(move |hr, raw| {
-            let ok = hr.is_ok()
-                && serde_json::from_str::<serde_json::Value>(&raw)
-                    .ok()
-                    .and_then(|v| v.pointer("/result/value")?.as_str().map(|s| s == "ok"))
-                    .unwrap_or(false);
-            if ok {
-                show_page_notice(&core_clone, "Ekran görüntüsü panoya kopyalandı ✓");
-            } else if save_png_to_downloads(&saved_fallback).is_some() {
-                show_page_notice(&core_clone, "Pano izni yok — İndirilenler'e kaydedildi ✓");
-            }
-            Ok(())
-        }));
-    let _ = unsafe {
-        core.CallDevToolsProtocolMethod(
-            &HSTRING::from("Runtime.evaluate"),
-            &HSTRING::from(params),
-            &handler,
-        )
-    };
-}
-
-fn crop_and_finish_in_page(
+fn capture(
     core: &ICoreWebView2,
-    b64: &str,
-    action: &str,
-    x: f64,
-    y: f64,
-    width: f64,
-    height: f64,
-    vw: f64,
-    vh: f64,
+    doc: MenuDocument,
+    began: Instant,
+    destination: SinkKind,
+    request: CaptureRequest,
 ) {
-    let Ok(literal) = serde_json::to_string(b64) else {
+    if !doc.still_capturing(began) || !request.same_view(&doc) {
         return;
-    };
-    let Ok(act_literal) = serde_json::to_string(action) else {
-        return;
-    };
-    let core_clone = core.clone();
-    let script = format!(
-        r#"(async function(b64, act, rx, ry, rw, rh, vw, vh){{
-  try {{
-    var bin = atob(b64);
-    var arr = new Uint8Array(bin.length);
-    for (var i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
-    var srcBlob = new Blob([arr], {{ type: 'image/png' }});
-    var bmp = await createImageBitmap(srcBlob);
-    var scaleX = bmp.width / Math.max(1, vw);
-    var scaleY = bmp.height / Math.max(1, vh);
-    var sx = Math.max(0, Math.round(rx * scaleX));
-    var sy = Math.max(0, Math.round(ry * scaleY));
-    var sw = Math.max(1, Math.min(bmp.width - sx, Math.round(rw * scaleX)));
-    var sh = Math.max(1, Math.min(bmp.height - sy, Math.round(rh * scaleY)));
-    var outBlob;
-    if (typeof OffscreenCanvas !== 'undefined') {{
-      var oc = new OffscreenCanvas(sw, sh);
-      var octx = oc.getContext('2d');
-      octx.drawImage(bmp, sx, sy, sw, sh, 0, 0, sw, sh);
-      outBlob = await oc.convertToBlob({{ type: 'image/png' }});
-    }} else {{
-      var c = document.createElement('canvas');
-      c.width = sw;
-      c.height = sh;
-      var ctx = c.getContext('2d');
-      ctx.drawImage(bmp, sx, sy, sw, sh, 0, 0, sw, sh);
-      outBlob = await new Promise(function(res){{ c.toBlob(res, 'image/png'); }});
-    }}
-    bmp.close();
-    if (act === 'copy') {{
-      try {{
-        await navigator.clipboard.write([new ClipboardItem({{ 'image/png': outBlob }})]);
-        return 'ok';
-      }} catch(_) {{}}
-    }}
-    var buf = new Uint8Array(await outBlob.arrayBuffer());
-    var chunks = [];
-    for (var j = 0; j < buf.length; j += 0x8000) {{
-      chunks.push(String.fromCharCode.apply(null, buf.subarray(j, j + 0x8000)));
-    }}
-    return (act === 'copy' ? 'fallback:' : 'save:') + btoa(chunks.join(''));
-  }} catch(_) {{
-    return 'fail';
-  }}
-}})({literal}, {act_literal}, {x}, {y}, {width}, {height}, {vw}, {vh})"#
-    );
-    let params = serde_json::json!({
-        "expression": script,
-        "awaitPromise": true,
-        "returnByValue": true
-    })
-    .to_string();
-    let handler =
-        webview2_com::CallDevToolsProtocolMethodCompletedHandler::create(Box::new(move |hr, raw| {
-            let reply = if hr.is_ok() {
-                serde_json::from_str::<serde_json::Value>(&raw)
-                    .ok()
-                    .and_then(|v| v.pointer("/result/value")?.as_str().map(str::to_owned))
-            } else {
-                None
+    }
+    let params = request.command.to_string();
+    let done = webview2_com::CallDevToolsProtocolMethodCompletedHandler::create(Box::new(
+        move |hr, reply| {
+            if hr.is_err()
+                || !doc.still_capturing(began)
+                || !request.same_view(&doc)
+                || reply.len() > MAX_CAPTURE_REPLY
+            {
+                return Ok(());
+            }
+            let Ok(reply) = serde_json::from_str::<serde_json::Value>(&reply) else {
+                return Ok(());
             };
-            match reply.as_deref() {
-                Some("ok") => {
-                    show_page_notice(&core_clone, "Ekran görüntüsü panoya kopyalandı ✓");
-                }
-                Some(rest) if rest.starts_with("fallback:") => {
-                    if let Ok(bytes) =
-                        base64::engine::general_purpose::STANDARD.decode(&rest["fallback:".len()..])
-                    {
-                        if save_png_to_downloads(&bytes).is_some() {
-                            show_page_notice(
-                                &core_clone,
-                                "Pano izni yok — İndirilenler'e kaydedildi ✓",
-                            );
-                        }
+            let Some(encoded) = reply.get("data").and_then(|v| v.as_str()) else {
+                return Ok(());
+            };
+            let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(encoded) else {
+                return Ok(());
+            };
+            let bytes = match request.region {
+                Some(region) => match crop_png(&bytes, region) {
+                    Some(cropped) => cropped,
+                    None => return Ok(()),
+                },
+                None => bytes,
+            };
+            if png_is_bounded(&bytes) && doc.still_capturing(began) && request.same_view(&doc) {
+                // Never enter the renderer with captured pixels. No save on copy
+                // failure, and no fallback action on failed or stale admission.
+                let authorized = || doc.still_capturing(began) && request.same_view(&doc);
+                match destination {
+                    SinkKind::Copy => {
+                        let _ = copy_png(doc.owner, &bytes, authorized);
+                    }
+                    SinkKind::Save => {
+                        let _ = save_png(&bytes, authorized);
                     }
                 }
-                Some(rest) if rest.starts_with("save:") => {
-                    if let Ok(bytes) =
-                        base64::engine::general_purpose::STANDARD.decode(&rest["save:".len()..])
-                    {
-                        if save_png_to_downloads(&bytes).is_some() {
-                            show_page_notice(
-                                &core_clone,
-                                "Ekran görüntüsü İndirilenler'e kaydedildi ✓",
-                            );
-                        }
-                    }
-                }
-                _ => {}
             }
             Ok(())
-        }));
+        },
+    ));
     let _ = unsafe {
         core.CallDevToolsProtocolMethod(
-            &HSTRING::from("Runtime.evaluate"),
+            &HSTRING::from("Page.captureScreenshot"),
             &HSTRING::from(params),
-            &handler,
+            &done,
         )
     };
 }
 
-pub(in crate::host) fn start_screenshot_overlay(core: ICoreWebView2) {
-    let params = serde_json::json!({
-        "expression": SCREENSHOT_OVERLAY_JS,
-        "awaitPromise": true,
-        "returnByValue": true
-    })
-    .to_string();
-    let core_for_reply = core.clone();
-    let handler =
-        webview2_com::CallDevToolsProtocolMethodCompletedHandler::create(Box::new(move |hr, raw| {
-            if hr.is_err() {
-                return Ok(());
-            }
-            let Some(json_str) = serde_json::from_str::<serde_json::Value>(&raw)
-                .ok()
-                .and_then(|v| v.pointer("/result/value")?.as_str().map(str::to_owned))
-            else {
-                return Ok(());
-            };
-            let Ok(req) = serde_json::from_str::<serde_json::Value>(&json_str) else {
-                return Ok(());
-            };
-            let action = req
-                .get("action")
-                .and_then(|v| v.as_str())
-                .unwrap_or("save")
-                .to_owned();
-            let x = req.get("x").and_then(|v| v.as_f64()).unwrap_or(0.0).max(0.0);
-            let y = req.get("y").and_then(|v| v.as_f64()).unwrap_or(0.0).max(0.0);
-            let width = req
-                .get("width")
-                .and_then(|v| v.as_f64())
-                .unwrap_or(0.0)
-                .clamp(1.0, 16000.0);
-            let height = req
-                .get("height")
-                .and_then(|v| v.as_f64())
-                .unwrap_or(0.0)
-                .clamp(1.0, 16000.0);
-            let vw = req.get("vw").and_then(|v| v.as_f64()).unwrap_or(1.0).max(1.0);
-            let vh = req.get("vh").and_then(|v| v.as_f64()).unwrap_or(1.0).max(1.0);
+fn capture_region(doc: MenuDocument, bounds: RECT, area: region::Region, destination: SinkKind) {
+    let began = Instant::now();
+    if !doc.still_capturing(began) || viewport_bounds(&doc.controller) != Some(bounds) {
+        return;
+    }
+    let Ok(core) = (unsafe { doc.controller.CoreWebView2() }) else {
+        return;
+    };
+    capture(
+        &core,
+        doc,
+        began,
+        destination,
+        CaptureRequest::viewport(bounds, Some(area)),
+    );
+}
 
-            let beyond = req.get("beyond").and_then(|v| v.as_bool()).unwrap_or(false);
-            // For in-viewport captures, omit `clip` and `captureBeyondViewport`
-            // so Chromium reads the current compositor frame without resizing
-            // or scrolling the viewport (zero flash, zero page movement), then
-            // crop offscreen in memory.
-            let shot_params = if beyond {
-                serde_json::json!({
-                    "format": "png",
-                    "captureBeyondViewport": true,
-                    "fromSurface": true,
-                    "clip": {
-                        "x": x,
-                        "y": y,
-                        "width": width,
-                        "height": height,
-                        "scale": 1
-                    }
-                })
-                .to_string()
-            } else {
-                serde_json::json!({
-                    "format": "png",
-                    "fromSurface": true
-                })
-                .to_string()
-            };
-
-            let core_done = core_for_reply.clone();
-            let shot_handler =
-                webview2_com::CallDevToolsProtocolMethodCompletedHandler::create(Box::new(
-                    move |shot_hr, shot_raw| {
-                        if shot_hr.is_err() {
-                            return Ok(());
-                        }
-                        let Some(b64) = serde_json::from_str::<serde_json::Value>(&shot_raw)
-                            .ok()
-                            .and_then(|v| v.get("data")?.as_str().map(str::to_owned))
-                        else {
-                            return Ok(());
-                        };
-                        if !beyond {
-                            crop_and_finish_in_page(
-                                &core_done, &b64, &action, x, y, width, height, vw, vh,
+fn selected(doc: MenuDocument, area: CaptureArea, destination: SinkKind) {
+    let began = Instant::now();
+    if !doc.use_once.claim(began, doc.same_live_document()) {
+        return;
+    }
+    if matches!(area, CaptureArea::Region) {
+        let _ = region::select(doc, destination);
+        return;
+    }
+    let Some(bounds) = viewport_bounds(&doc.controller) else {
+        return;
+    };
+    let Ok(core) = (unsafe { doc.controller.CoreWebView2() }) else {
+        return;
+    };
+    match area {
+        CaptureArea::Visible => {
+            capture(
+                &core,
+                doc,
+                began,
+                destination,
+                CaptureRequest::viewport(bounds, None),
+            );
+        }
+        CaptureArea::FullPage => {
+            let reply_core = core.clone();
+            let handler = webview2_com::CallDevToolsProtocolMethodCompletedHandler::create(
+                Box::new(move |hr, reply| {
+                    if hr.is_ok() && doc.still_capturing(began) {
+                        if let Some(command) = approved_full_page_params(&reply) {
+                            capture(
+                                &reply_core,
+                                doc.clone(),
+                                began,
+                                destination,
+                                CaptureRequest {
+                                    command,
+                                    bounds: Some(bounds),
+                                    region: None,
+                                },
                             );
-                            return Ok(());
                         }
-                        let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(&b64)
-                        else {
-                            return Ok(());
-                        };
-                        if action == "copy" {
-                            copy_png_in_page_or_save(&core_done, &b64, &bytes);
-                        } else if save_png_to_downloads(&bytes).is_some() {
-                            show_page_notice(&core_done, "Ekran görüntüsü İndirilenler'e kaydedildi ✓");
-                        }
-                        Ok(())
-                    },
-                ));
+                    }
+                    Ok(())
+                }),
+            );
             let _ = unsafe {
-                core_for_reply.CallDevToolsProtocolMethod(
-                    &HSTRING::from("Page.captureScreenshot"),
-                    &HSTRING::from(shot_params),
-                    &shot_handler,
+                core.CallDevToolsProtocolMethod(
+                    &HSTRING::from("Page.getLayoutMetrics"),
+                    &HSTRING::from("{}"),
+                    &handler,
                 )
             };
-            Ok(())
-        }));
-    let _ = unsafe {
-        core.CallDevToolsProtocolMethod(
-            &HSTRING::from("Runtime.evaluate"),
-            &HSTRING::from(params),
-            &handler,
-        )
-    };
+        }
+        CaptureArea::Region => unreachable!("native picker routed above"),
+    }
+}
+
+fn selected_text(raw: PWSTR) -> Option<String> {
+    if raw.is_null() {
+        return None;
+    }
+    let length = (0..=4096).find(|offset| unsafe { *raw.0.add(*offset) == 0 });
+    let value = length.and_then(|length| {
+        String::from_utf16(unsafe { std::slice::from_raw_parts(raw.0, length) }).ok()
+    });
+    unsafe { CoTaskMemFree(Some(raw.0.cast())) };
+    value
 }
 
 pub(super) fn inject_custom_items(
     source: &Rc<Cell<ItemId>>,
     permit: &EventPermit,
     sink: &Sink,
+    navigation: &NavigationEpochTracker,
+    presented: &Arc<AtomicBool>,
+    visibility: &Rc<CaptureVisibility>,
     controller: &ICoreWebView2Controller,
     args: &ICoreWebView2ContextMenuRequestedEventArgs,
 ) {
+    let (Some(token), Some(committed), Some(activity), Some(owner), Some(visibility_stamp)) = (
+        permit.active_token(),
+        navigation.current_committed(),
+        navigation.activity_snapshot(),
+        root_window(controller),
+        visibility.stamp(),
+    ) else {
+        return;
+    };
+    let doc = MenuDocument {
+        source: source.clone(),
+        item: source.get(),
+        permit: permit.clone(),
+        token,
+        navigation: navigation.clone(),
+        committed,
+        activity,
+        presented: presented.clone(),
+        visibility: visibility.clone(),
+        visibility_stamp,
+        controller: controller.clone(),
+        owner,
+        use_once: Rc::new(MenuUse::new()),
+    };
+    if !doc.same_live_document() {
+        return;
+    }
     let Ok(core) = (unsafe { controller.CoreWebView2() }) else {
         return;
     };
@@ -634,59 +529,60 @@ pub(super) fn inject_custom_items(
     let Ok(env) = (unsafe { core2.Environment() }) else {
         return;
     };
-    let Ok(env9) = env.cast::<ICoreWebView2Environment9>() else {
+    let Ok(env) = env.cast::<ICoreWebView2Environment9>() else {
         return;
     };
     let Ok(items) = (unsafe { args.MenuItems() }) else {
         return;
     };
 
-    let mut insert_at = 0u32;
-
-    // 1. "Web'de ara" when text is selected.
+    let mut next = 0;
     if let Ok(target) = unsafe { args.ContextMenuTarget() } {
-        let mut has_sel = windows::core::BOOL(0);
-        if unsafe { target.HasSelection(&mut has_sel) }.is_ok() && has_sel.as_bool() {
-            let mut raw = PWSTR::null();
-            if unsafe { target.SelectionText(&mut raw) }.is_ok() {
-                if let Some(selected) = pwstr_to_string(raw) {
-                    let trimmed = selected.trim();
-                    if !trimmed.is_empty() {
-                        let preview: String = trimmed.chars().take(28).collect();
-                        let label = if trimmed.chars().count() > 28 {
-                            format!("Web'de ara: \"{preview}…\"")
-                        } else {
-                            format!("Web'de ara: \"{preview}\"")
-                        };
-                        if let Ok(item) = unsafe {
-                            env9.CreateContextMenuItem(
-                                &HSTRING::from(label),
-                                None,
-                                COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_COMMAND,
-                            )
-                        } {
-                            let query = trimmed.to_owned();
-                            let src = source.clone();
-                            let prm = permit.clone();
-                            let snk = sink.clone();
-                            let mut token = 0i64;
-                            let handler = webview2_com::CustomItemSelectedEventHandler::create(
-                                Box::new(move |_sender: Option<ICoreWebView2ContextMenuItem>, _| {
-                                    prm.emit(
-                                        &snk,
+        let mut has_selection = windows::core::BOOL(0);
+        if unsafe { target.HasSelection(&mut has_selection) }.is_ok() && has_selection.as_bool() {
+            let mut text = PWSTR::null();
+            if unsafe { target.SelectionText(&mut text) }.is_ok() {
+                let text = selected_text(text);
+                if let Some(query) = text.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                    let sample: String = query.chars().take(28).collect();
+                    let label = if query.chars().nth(28).is_some() {
+                        format!("Web'de ara: \"{sample}…\"")
+                    } else {
+                        format!("Web'de ara: \"{sample}\"")
+                    };
+                    if let Ok(item) = unsafe {
+                        env.CreateContextMenuItem(
+                            &HSTRING::from(label),
+                            None,
+                            COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_COMMAND,
+                        )
+                    } {
+                        let command = format!("context.search={query}");
+                        let target = doc.clone();
+                        let sink = sink.clone();
+                        let mut handler_token = 0;
+                        let handler = webview2_com::CustomItemSelectedEventHandler::create(
+                            Box::new(move |_sender: Option<ICoreWebView2ContextMenuItem>, _| {
+                                if target
+                                    .use_once
+                                    .claim(Instant::now(), target.same_live_document())
+                                {
+                                    target.permit.emit(
+                                        &sink,
                                         EngineEvent::ShortcutPressed {
-                                            item: src.get(),
-                                            command: format!("context.search={query}"),
+                                            item: target.item,
+                                            command: command.clone(),
                                         },
                                     );
-                                    Ok(())
-                                }),
-                            );
-                            if unsafe { item.add_CustomItemSelected(&handler, &mut token) }.is_ok()
-                                && unsafe { items.InsertValueAtIndex(insert_at, &item) }.is_ok()
-                            {
-                                insert_at += 1;
-                            }
+                                }
+                                Ok(())
+                            }),
+                        );
+                        if unsafe { item.add_CustomItemSelected(&handler, &mut handler_token) }
+                            .is_ok()
+                            && unsafe { items.InsertValueAtIndex(next, &item) }.is_ok()
+                        {
+                            next += 1;
                         }
                     }
                 }
@@ -694,24 +590,140 @@ pub(super) fn inject_custom_items(
         }
     }
 
-    // 2. "Ekran görüntüsü al" always available on webpage right-click.
-    if let Ok(shot_item) = unsafe {
-        env9.CreateContextMenuItem(
+    // The supported WebView2 native menu, not a document-drawn overlay.
+    let Ok(shot) = (unsafe {
+        env.CreateContextMenuItem(
             &HSTRING::from("Ekran görüntüsü al"),
             None,
-            COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_COMMAND,
+            COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_SUBMENU,
         )
-    } {
-        let core_clone = core.clone();
-        let mut token = 0i64;
+    }) else {
+        return;
+    };
+    let Ok(children) = (unsafe { shot.Children() }) else {
+        return;
+    };
+    let options = [
+        (
+            "Alan seç ve panoya kopyala",
+            CaptureArea::Region,
+            SinkKind::Copy,
+        ),
+        ("Alan seç ve kaydet", CaptureArea::Region, SinkKind::Save),
+        (
+            "Görünen alanı panoya kopyala",
+            CaptureArea::Visible,
+            SinkKind::Copy,
+        ),
+        ("Görünen alanı kaydet", CaptureArea::Visible, SinkKind::Save),
+        (
+            "Tam sayfayı panoya kopyala",
+            CaptureArea::FullPage,
+            SinkKind::Copy,
+        ),
+        ("Tam sayfayı kaydet", CaptureArea::FullPage, SinkKind::Save),
+    ];
+    for (index, (label, area, sink)) in (0u32..).zip(options) {
+        let Ok(item) = (unsafe {
+            env.CreateContextMenuItem(
+                &HSTRING::from(label),
+                None,
+                COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_COMMAND,
+            )
+        }) else {
+            return;
+        };
+        let target = doc.clone();
+        let mut token = 0;
         let handler = webview2_com::CustomItemSelectedEventHandler::create(Box::new(
             move |_sender: Option<ICoreWebView2ContextMenuItem>, _| {
-                start_screenshot_overlay(core_clone.clone());
+                selected(target.clone(), area, sink);
                 Ok(())
             },
         ));
-        if unsafe { shot_item.add_CustomItemSelected(&handler, &mut token) }.is_ok() {
-            let _ = unsafe { items.InsertValueAtIndex(insert_at, &shot_item) };
+        if unsafe { item.add_CustomItemSelected(&handler, &mut token) }.is_err()
+            || unsafe { children.InsertValueAtIndex(index, &item) }.is_err()
+        {
+            return;
         }
+    }
+    let _ = unsafe { items.InsertValueAtIndex(next, &shot) };
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn native_screenshot_menu_authority_is_single_use_and_time_bounded() {
+        let opened = Instant::now();
+        let menu = MenuUse {
+            opened,
+            used: Cell::new(false),
+        };
+        assert!(!menu.claim(opened, false));
+        assert!(!menu.claim(opened, true));
+        let fresh = MenuUse {
+            opened,
+            used: Cell::new(false),
+        };
+        assert!(fresh.claim(opened, true));
+        assert!(!fresh.claim(opened, true));
+        let expired = MenuUse {
+            opened,
+            used: Cell::new(false),
+        };
+        assert!(!expired.claim(opened + MENU_TTL + Duration::from_millis(1), true));
+    }
+
+    #[test]
+    fn native_screenshot_page_metrics_are_bounded_display_geometry() {
+        let command = approved_full_page_params(
+            r#"{"cssContentSize":{"x":0,"y":0,"width":900,"height":2400}}"#,
+        )
+        .unwrap();
+        assert_eq!(command["clip"]["height"], 2400.0);
+        assert_eq!(command["captureBeyondViewport"], true);
+        assert!(!capture_size_allowed(8192, 8192));
+        assert!(approved_full_page_params("{}").is_none());
+    }
+
+    #[test]
+    fn native_screenshot_checks_bounded_png_header_before_local_delivery() {
+        let mut header = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR".to_vec();
+        header.extend_from_slice(&320u32.to_be_bytes());
+        header.extend_from_slice(&200u32.to_be_bytes());
+        header.extend_from_slice(&[8, 6, 0, 0, 0]);
+        assert!(png_is_bounded(&header));
+        assert!(!png_is_bounded(&header[..16]));
+    }
+
+    #[test]
+    fn native_screenshot_region_crops_actual_pixels_and_handles_device_scaling() {
+        let mut bytes = Vec::new();
+        let original: Vec<u8> = (0..48).collect();
+        {
+            let mut encoder = png::Encoder::new(&mut bytes, 4, 4);
+            encoder.set_color(png::ColorType::Rgb);
+            let mut writer = encoder.write_header().unwrap();
+            writer.write_image_data(&original).unwrap();
+            writer.finish().unwrap();
+        }
+        let area = region::Region {
+            left: 1,
+            top: 0,
+            right: 2,
+            bottom: 1,
+            viewport_width: 2,
+            viewport_height: 2,
+        };
+        let output = crop_png(&bytes, area).unwrap();
+        let mut decoder = png::Decoder::new(std::io::Cursor::new(output))
+            .read_info()
+            .unwrap();
+        let mut data = vec![0; decoder.output_buffer_size().unwrap()];
+        let image = decoder.next_frame(&mut data).unwrap();
+        assert_eq!((image.width, image.height), (2, 2));
+        assert_eq!(data, [6, 7, 8, 9, 10, 11, 18, 19, 20, 21, 22, 23]);
     }
 }

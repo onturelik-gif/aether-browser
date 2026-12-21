@@ -1817,7 +1817,7 @@ struct SearchChanged(zephium_ipc::SearchResults);
 struct FindChanged(zephium_ipc::FindResultView);
 
 #[derive(Clone, Debug, Serialize, Deserialize, specta::Type, Event)]
-struct MediaPlayerChanged(Option<zephium_ipc::MediaPlayerView>);
+struct MediaPlayerChanged(zephium_ipc::ScopedMediaPlayerView);
 
 const EVENT_MEDIA_PLAYER: &str = "zephium:media-player";
 

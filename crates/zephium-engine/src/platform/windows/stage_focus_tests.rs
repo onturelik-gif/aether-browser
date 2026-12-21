@@ -222,6 +222,7 @@ fn hides_return_focus_after_settlement_including_a_revision_redrive() {
                     terminal_failure_reported: Cell::new(false),
                     generation: Arc::new(AtomicBool::new(true)),
                     presentation_permit: Arc::new(AtomicBool::new(true)),
+                    capture_visibility: Rc::default(),
                 },
             );
             if deny == "selected" {
@@ -294,6 +295,7 @@ fn a_page_never_revealed_returns_focus_once_deselected() {
                 terminal_failure_reported: Cell::new(false),
                 generation: Arc::new(AtomicBool::new(true)),
                 presentation_permit: Arc::new(AtomicBool::new(true)),
+                capture_visibility: Rc::default(),
             },
         );
         if selected {

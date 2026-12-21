@@ -48,7 +48,7 @@ fn player(shell: &Shell) -> Option<MediaPlayerView> {
         .last_media_player
         .borrow()
         .clone()
-        .flatten()
+        .and_then(|(_, player)| player)
 }
 
 fn watches(engine: &FakeEngine, id: ItemId) -> usize {
@@ -91,6 +91,41 @@ fn the_player_shows_a_tab_playing_behind_and_hides_when_it_comes_to_front() {
     assert_eq!(player(&shell), None);
     shell.handle(Command::Activate(front));
     assert!(player(&shell).is_some());
+}
+
+#[test]
+fn media_offers_follow_the_focused_profile_without_stopping_other_playback() {
+    let (mut shell, engine, screen, regular) = ready();
+    let regular_profile = shell.windows.focused().unwrap().profile;
+    report(&mut shell, regular, Some(media("1", true)));
+    behind(&mut shell, &screen);
+    assert_eq!(player(&shell).unwrap().tab_id, regular.to_string());
+
+    shell.operation_enter_private();
+    let private_profile = shell.windows.focused().unwrap().profile;
+    assert_ne!(regular_profile, private_profile);
+    assert_eq!(
+        shell.presentation.last_media_player.borrow().as_ref().unwrap().0,
+        Some(private_profile)
+    );
+    assert!(player(&shell).is_none());
+    assert!(shell.media.get(regular).unwrap().playing);
+
+    let private = active_id(&screen);
+    navigate_and_commit(&mut shell, private, "https://private-media.example/");
+    report(&mut shell, private, Some(media("2", true)));
+    behind(&mut shell, &screen);
+    assert_eq!(player(&shell).unwrap().tab_id, private.to_string());
+
+    shell.operation_show_regular();
+    assert_eq!(
+        shell.presentation.last_media_player.borrow().as_ref().unwrap().0,
+        Some(regular_profile)
+    );
+    let restored = player(&shell).unwrap();
+    assert_eq!(restored.tab_id, regular.to_string());
+    assert!(restored.playing);
+    assert!(!engine.calls().iter().any(|call| call.starts_with("media ") && !call.starts_with("media watch ")));
 }
 
 #[test]

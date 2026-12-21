@@ -10,7 +10,7 @@ import * as notices from "$session/notice.svelte";
 import { searchSettings } from "../lib/settings-model";
 import AboutPage from "../components/sections/AboutPage.svelte";
 
-const REPORT = vi.hoisted(() => "Zephium diagnostics\nApp: Zephium 1.0.1\nLog: 2 lines");
+const REPORT = vi.hoisted(() => "Aether diagnostics\nApp: Aether 1.0.1\nLog: 2 lines");
 
 const native = vi.hoisted(() => ({
   os: "macOS 26.1.0" as string | null,
@@ -64,7 +64,8 @@ afterEach(() => {
 test("updates are checked, downloaded and relaunched from About", async () => {
   native.status = { state: "upToDate" };
   const screen = await render(AboutPage);
-  await expect.element(screen.getByText("Zephium is up to date")).toBeVisible();
+  await expect.element(screen.getByText("Aether is up to date")).toBeVisible();
+  await expect.element(screen.getByRole("img", { name: "Aether", exact: true })).toBeVisible();
   await expect.element(screen.getByText("Version 1.0.1")).toBeVisible();
 
   await screen.getByRole("button", { name: "Check now" }).click();
@@ -80,7 +81,10 @@ test("updates are checked, downloaded and relaunched from About", async () => {
   expect(preferences.set).toHaveBeenCalledWith("updates.auto-check", "false");
 
   await screen.getByRole("button", { name: "Release Notes" }).click();
-  expect(native.openUrl).toHaveBeenCalledWith("https://zephium.app/changelog#v1-0-1", true);
+  expect(native.openUrl).toHaveBeenCalledWith(
+    "https://github.com/onturelik-gif/aether-browser/releases/tag/v1.0.1",
+    true,
+  );
 });
 
 test("a failed check says so and can be tried again", async () => {
@@ -139,7 +143,10 @@ test("manual installation opens the exact release instead of retrying an impossi
   native.status = { state: "manualInstall", version: "1.0.2" };
   const screen = await render(AboutPage);
   await screen.getByRole("button", { name: "Download and install manually" }).click();
-  expect(native.openUrl).toHaveBeenCalledWith("https://zephium.app/changelog#v1-0-2", true);
+  expect(native.openUrl).toHaveBeenCalledWith(
+    "https://github.com/onturelik-gif/aether-browser/releases/tag/v1.0.2",
+    true,
+  );
   expect(screen.getByRole("button", { name: "Relaunch to update" }).query()).toBeNull();
 });
 
@@ -182,16 +189,14 @@ test.each(["macOS 26.1.0", "Windows 11", null])(
   },
 );
 
-test("the links open Zephium's own pages in a tab", async () => {
+test("the links open Aether's own pages in a tab", async () => {
   native.status = { state: "upToDate" };
   const screen = await render(AboutPage);
-  const links = screen.getByRole("navigation", { name: "Zephium on the web" });
+  const links = screen.getByRole("navigation", { name: "Aether on the web" });
   for (const [name, url] of [
-    ["Website", "https://zephium.app"],
-    [IS_MAC ? "Docs" : "Help", "https://zephium.app/docs"],
-    ["GitHub", "https://github.com/zephium-browser/Zephium"],
-    ["Discord", "https://discord.gg/tyveTUyEp7"],
-    ["YouTube", "https://www.youtube.com/@crynta"],
+    ["Website", "https://github.com/onturelik-gif/aether-browser"],
+    [IS_MAC ? "Docs" : "Help", "https://github.com/onturelik-gif/aether-browser#readme"],
+    ["GitHub", "https://github.com/onturelik-gif/aether-browser"],
   ] as const) {
     await links.getByRole("link", { name }).click();
     expect(native.openUrl).toHaveBeenLastCalledWith(url, true);

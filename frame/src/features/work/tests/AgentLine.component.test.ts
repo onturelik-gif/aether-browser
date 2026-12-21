@@ -479,8 +479,8 @@ test("every run that ended early says why in Rust's words, or calmly that it sto
       "The search could not be sent",
     ],
     [
-      ended("interrupted", read, "outcome_unknown", "Zephium closed during this step"),
-      "Zephium closed during this step",
+      ended("interrupted", read, "outcome_unknown", "Aether closed during this step"),
+      "Aether closed during this step",
     ],
     [agentRun("failed"), "Stopped before it finished"],
   ];

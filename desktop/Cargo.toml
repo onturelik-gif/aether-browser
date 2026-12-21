@@ -1,7 +1,7 @@
 [package]
 name = "zephium-desktop"
-default-run = "zephium-desktop"
-version = "1.0.37"
+default-run = "aether-desktop"
+version = "1.0.38"
 edition.workspace = true
 license.workspace = true
 
@@ -104,6 +104,10 @@ macos-work-lifetime-diagnostic = [
 ]
 # Browser-owned camera/microphone prompts for foreground macOS tabs.
 macos-page-permission-prompts = ["zephium-app/macos-page-permission-prompts"]
+
+[[bin]]
+name = "aether-desktop"
+path = "src/main.rs"
 
 [lib]
 name = "zephium_desktop_lib"

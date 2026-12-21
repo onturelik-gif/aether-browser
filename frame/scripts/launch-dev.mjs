@@ -33,13 +33,13 @@ const env = {
   ...process.env,
   TAURI_CONFIG: readFileSync("../desktop/tauri.dev.conf.json", "utf8"),
 };
-execFileSync("cargo", ["build", "--locked", "-p", "zephium-desktop", "--bin", "zephium-desktop"], {
+execFileSync("cargo", ["build", "--locked", "-p", "zephium-desktop", "--bin", "aether-desktop"], {
   cwd: "..",
   env,
   stdio: "inherit",
 });
 writeFileSync(stamp, signature);
-const binary = resolve("../target/debug/zephium-desktop.exe");
+const binary = resolve("../target/debug/aether-desktop.exe");
 const app = resolve("../target/debug/aether-dev.exe");
 const server = await preview({ preview: { host: "127.0.0.1", port: 1420, strictPort: true } });
 try {

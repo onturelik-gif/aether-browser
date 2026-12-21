@@ -42,9 +42,8 @@
     align-items: center;
     gap: 8px;
     box-sizing: border-box;
-    inline-size: calc(100% - 2 * var(--sidebar-inset));
+    inline-size: 100%;
     block-size: 32px;
-    margin: 6px var(--sidebar-inset) 0;
     padding-inline: 10px 8px;
     border: 0;
     border-radius: var(--radius-row);

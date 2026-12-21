@@ -25,7 +25,7 @@
     roomy?: boolean;
     /** The profile and its tools; Work keeps its own on the canvas. */
     tools?: boolean;
-    /** What closes the rail at its very foot, below the kept sites. */
+    /** An optional final control at the foot of the column. */
     foot?: Snippet;
   } = $props();
 
@@ -106,6 +106,7 @@
         </Disclosure>
       </div>
     </div>
+    {@render foot?.()}
   {:else}
     <div class="dock-base">
       {#if sites}<div class="dock-sites-slot">

@@ -8,7 +8,6 @@
   import FavIcon from "$shared/ui/FavIcon";
   import { favicons } from "$domain/favicons";
   import { mediaPlayer } from "$domain/media-player";
-  import { tabs } from "$domain/tabs";
   import { clock, fraction } from "../lib/time";
   import { everyWhileVisible } from "$shared/lib/visible-interval";
 
@@ -87,7 +86,7 @@
     volume = clamped;
     mediaPlayer.setVolume(clamped / 100);
     if (clamped > 0 && player.muted) {
-      void tabs.setMuted(player.tab_id, false);
+      mediaPlayer.setMuted(false);
     }
   }
 
@@ -271,7 +270,7 @@
               aria-label={player.muted ? m.tab_unmute() : m.tab_mute()}
               aria-pressed={player.muted}
               title={player.muted ? m.tab_audio_muted() : m.tab_mute()}
-              onclick={() => void tabs.setMuted(player!.tab_id, !player!.muted)}
+              onclick={() => mediaPlayer.setMuted(!player?.muted)}
             >
               <svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
                 <path

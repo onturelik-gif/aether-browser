@@ -157,7 +157,13 @@ impl EngineHost {
             // A page built after its layout arrived was made under the main
             // window; a mini window's stage takes it under its own first.
             if !stage.has_view(id) && self.move_view_to_stage(window, id, view, &stage) {
-                stage.insert_view(id, view, generation.clone(), presentation_permit.clone());
+                stage.insert_view(
+                    id,
+                    view,
+                    generation.clone(),
+                    presentation_permit.clone(),
+                    view.capture_visibility.clone(),
+                );
             }
             if !stage.has_view(id) {
                 reconciled = false;
@@ -426,9 +432,14 @@ impl EngineHost {
         };
         #[cfg(target_os = "windows")]
         for (id, view) in &self.views {
-            if stage.has_view(*id) || tabs.contains(id) {
-                view.download_surface_intent
-                    .store(region.is_some() && tabs.contains(id), Ordering::Release);
+            let included = tabs.contains(id);
+            if stage.has_view(*id) || included {
+                view.download_surface_intent.store(included, Ordering::Release);
+                // Revoke the outgoing authority before another view can be
+                // reparented via COM, even if this stage update later fails.
+                if !included {
+                    view.capture_visibility.set(false);
+                }
             }
         }
         for id in &tabs {
@@ -453,7 +464,13 @@ impl EngineHost {
                     if !self.move_view_to_stage(window, *id, view, &stage) {
                         return false;
                     }
-                    if !stage.insert_view(*id, view, generation, view.presentation_permit.clone()) {
+                    if !stage.insert_view(
+                        *id,
+                        view,
+                        generation,
+                        view.presentation_permit.clone(),
+                        view.capture_visibility.clone(),
+                    ) {
                         return false;
                     }
                     inserted = true;

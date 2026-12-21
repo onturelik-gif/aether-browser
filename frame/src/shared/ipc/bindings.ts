@@ -1894,7 +1894,7 @@ export type MediaPlayerAction = { kind: "play" } | { kind: "pause" } | { kind: "
 /**  Closes the player until the tab plays something else. */
 { kind: "close" };
 
-export type MediaPlayerChanged = MediaPlayerView | null;
+export type MediaPlayerChanged = ScopedMediaPlayerView;
 
 /**
  *  The sidebar's player: the media of the tab that most recently started
@@ -3086,6 +3086,13 @@ export type RuntimeStatus = {
 export type RuntimeStatusChanged = RuntimeStatus;
 
 export type SearchAction = { type: "OpenNote"; id: string } | { type: "ActivateTab"; id: string } | { type: "OpenUrl"; url: string } | { type: "RunCommand"; id: string };
+
+/**  A player update, including an empty one, belongs to exactly one chrome scope. */
+export type ScopedMediaPlayerView = {
+	profile_id: string | null,
+	projection_revision: string,
+	player: MediaPlayerView | null,
+};
 
 export type SearchChanged = SearchResults;
 

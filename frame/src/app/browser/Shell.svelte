@@ -569,9 +569,9 @@
      first time there is one. -->
 {#snippet player(
   compact: boolean,
-)}{#if mediaPlayer.view()}{#await loadMediaPlayer() then { default: MediaPlayer }}<MediaPlayer
+)}{#key tabs.profile()?.id}{#if mediaPlayer.view()}{#await loadMediaPlayer() then { default: MediaPlayer }}<MediaPlayer
         {compact}
-      />{/await}{/if}{/snippet}
+      />{/await}{/if}{/key}{/snippet}
 
 <!-- The chrome view starts at the window's corner in every shape and draws
      the gutter itself, which stays a place to drag the window by. -->
@@ -667,13 +667,12 @@
                 onopen={() => toolHost.open("downloads")}
               />{/if}
             <UpdateNotice view="cards" />
-            <PrivateReturn />
-            <div
-              class="sidebar-media-anchor"
-              style:transform={favTopEmptyRows > 0 ? `translateY(${favTopEmptyRows * 46}px)` : undefined}
-            >
-              {@render player(false)}
-            </div>
+            {#if !incognito}<div
+                class="sidebar-media-anchor"
+                style:transform={favTopEmptyRows > 0 ? `translateY(${favTopEmptyRows * 46}px)` : undefined}
+              >
+                {@render player(false)}
+              </div>{/if}
           {/if}
         </div>{/key}
     {/snippet}{#snippet dock(
@@ -697,7 +696,8 @@
         </Dock>{:else if incognito}
         <!-- A private window keeps nothing, so it has no tools or kept sites;
              its foot names the scope and closes it. -->
-        <PrivateBar />{:else}<Dock>
+        {@render player(false)}<PrivateBar />{:else}<Dock>
+          {#snippet foot()}<PrivateReturn />{/snippet}
           {#snippet above()}
             <div
               class="dock-sites"

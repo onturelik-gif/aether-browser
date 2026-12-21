@@ -126,6 +126,31 @@ fn placement_delta(
     delta
 }
 
+/// Windows stage membership for a single physical view, not document readiness.
+pub(crate) struct CaptureVisibility(Cell<Option<(u64, bool)>>);
+
+impl Default for CaptureVisibility {
+    fn default() -> Self {
+        Self(Cell::new(Some((0, false))))
+    }
+}
+
+impl CaptureVisibility {
+    pub(crate) fn set(&self, visible: bool) {
+        if let Some((revision, previous)) = self.0.get() {
+            if previous != visible {
+                self.0.set(revision.checked_add(1).map(|next| (next, visible)));
+            }
+        }
+    }
+
+    pub(crate) fn stamp(&self) -> Option<u64> {
+        self.0
+            .get()
+            .and_then(|(revision, visible)| visible.then_some(revision))
+    }
+}
+
 struct HostView {
     container: HWND,
     controller: ICoreWebView2Controller,
@@ -135,6 +160,7 @@ struct HostView {
     terminal_failure_reported: Cell<bool>,
     generation: Arc<AtomicBool>,
     presentation_permit: Arc<AtomicBool>,
+    capture_visibility: Rc<CaptureVisibility>,
 }
 
 type PlacementFailureCallback = Rc<dyn Fn(ItemId, Arc<AtomicBool>)>;
@@ -362,6 +388,9 @@ pub fn forget_window_caption_offset(parent: isize) {
 
 impl Drop for State {
     fn drop(&mut self) {
+        for view in self.views.values() {
+            view.capture_visibility.set(false);
+        }
         if let Some(timer) = self.layout_timer.take() {
             let _ = unsafe { KillTimer(None, timer) };
             let _ = LAYOUT_TIMERS.try_with(|timers| {
@@ -542,6 +571,18 @@ impl Stage {
                 .copied()
                 .collect::<Vec<_>>();
             s.dirty.extend(changed);
+            // Invalidate before any COM calls; the old pane may still be
+            // physically visible while the next one is raised for a smooth swap.
+            for id in &hide_now {
+                if let Some(view) = s.views.get(id) {
+                    view.capture_visibility.set(false);
+                }
+            }
+            for id in &next_visible {
+                if let Some(view) = s.views.get(id) {
+                    view.capture_visibility.set(true);
+                }
+            }
             // Geometry/DPI/parent-position changes only affect the currently
             // visible split leaves, never every tab accumulated in the host.
             s.dirty.extend(next_visible.iter().copied());
@@ -646,13 +687,15 @@ impl Stage {
             .is_ok_and(|state| state.tree.as_ref().is_some_and(|tree| tree.contains(id)))
     }
 
-    pub fn insert_view(
+    pub(crate) fn insert_view(
         &self,
         id: ItemId,
         view: &wry::WebView,
         generation: Arc<AtomicBool>,
         presentation_permit: Arc<AtomicBool>,
+        capture_visibility: Rc<CaptureVisibility>,
     ) -> bool {
+        capture_visibility.set(false);
         let controller = view.controller();
         let mut container = HWND::default();
         if unsafe { controller.ParentWindow(&mut container) }.is_err() {
@@ -665,6 +708,10 @@ impl Stage {
         state.visibility_uncertain.remove(&id);
         let serial = state.next_serial;
         state.next_serial = state.next_serial.wrapping_add(1).max(1);
+        if let Some(replaced) = state.views.get(&id) {
+            replaced.capture_visibility.set(false);
+        }
+        capture_visibility.set(!state.hidden && state.visible.contains(&id));
         state.views.insert(
             id,
             HostView {
@@ -680,6 +727,7 @@ impl Stage {
                 terminal_failure_reported: Cell::new(false),
                 generation,
                 presentation_permit,
+                capture_visibility,
             },
         );
         state.dirty.insert(id);
@@ -696,7 +744,10 @@ impl Stage {
         if state.preview.is_some_and(|moving| moving.id == id) {
             state.preview = None;
         }
-        let container = state.views.remove(&id).map(|view| view.container);
+        let container = state.views.remove(&id).map(|view| {
+            view.capture_visibility.set(false);
+            view.container
+        });
         state.ready.remove(&id);
         state.dirty.remove(&id);
         state.visibility_uncertain.remove(&id);
@@ -2958,5 +3009,41 @@ mod tests {
                 ..PlacementDelta::default()
             }
         );
+    }
+}
+
+
+#[cfg(test)]
+mod screenshot_visibility_tests {
+    use super::CaptureVisibility;
+
+    #[test]
+    fn native_screenshot_visibility_epochs_never_revive_a_departed_view() {
+        let view = CaptureVisibility::default();
+        assert_eq!(view.stamp(), None);
+        view.set(true);
+        let first = view.stamp().unwrap();
+        view.set(true); // layout while the same physical pane stays visible
+        assert_eq!(view.stamp(), Some(first));
+        view.set(false); // logical change can precede native hide
+        assert_eq!(view.stamp(), None);
+        view.set(true);
+        assert_ne!(view.stamp(), Some(first));
+        assert!(view.stamp().is_some());
+    }
+
+    #[test]
+    fn native_screenshot_visibility_epochs_fail_closed_including_counter_exhaustion() {
+        let old = CaptureVisibility::default();
+        old.set(true);
+        let replacement = CaptureVisibility::default();
+        old.set(false); // detach/reparent revokes the old view
+        assert_eq!(old.stamp(), None);
+        assert_eq!(replacement.stamp(), None);
+        replacement.0.set(Some((u64::MAX, false)));
+        replacement.set(true);
+        assert_eq!(replacement.stamp(), None);
+        replacement.set(true);
+        assert_eq!(replacement.stamp(), None);
     }
 }

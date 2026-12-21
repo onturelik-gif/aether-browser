@@ -30,6 +30,8 @@ pub(super) struct PendingPresentation {
     pub(super) chrome_request_in_flight: bool,
 }
 
+pub(super) type MediaPlayerOffer = (Option<ProfileId>, Option<zephium_ipc::MediaPlayerView>);
+
 #[derive(Default)]
 pub(super) struct PresentationState {
     pub(super) pending_presentations: std::collections::HashMap<ItemId, PendingPresentation>,
@@ -53,8 +55,8 @@ pub(super) struct PresentationState {
     /// The last sidebar snapshot offered to chrome. Chrome holds it plus the
     /// per-tab deltas since, so a snapshot equal to it would change nothing.
     pub(super) last_items: std::cell::RefCell<Option<zephium_ipc::ItemsState>>,
-    /// The player last offered to chrome, as of its page's report.
-    pub(super) last_media_player: std::cell::RefCell<Option<Option<zephium_ipc::MediaPlayerView>>>,
+    /// The scoped player last offered to chrome, as of its page's report.
+    pub(super) last_media_player: std::cell::RefCell<Option<MediaPlayerOffer>>,
 }
 
 impl Shell {

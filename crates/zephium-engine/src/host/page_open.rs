@@ -351,6 +351,7 @@ pub(super) fn filter_windows_context_menu(
     sink: &super::Sink,
     navigation: &crate::navigation_epoch::NavigationEpochTracker,
     presented: &std::sync::Arc<std::sync::atomic::AtomicBool>,
+    capture_visibility: &std::rc::Rc<crate::platform::windows::CaptureVisibility>,
     controller: &webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Controller,
     args:&webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2ContextMenuRequestedEventArgs,
 ) -> bool {
@@ -396,7 +397,9 @@ pub(super) fn filter_windows_context_menu(
     let ok = navigation.matches_activity(activity)
         && windows_context_foreground(permit, presented, controller);
     if ok {
-        windows_screenshot::inject_custom_items(source, permit, sink, controller, args);
+        windows_screenshot::inject_custom_items(
+            source, permit, sink, navigation, presented, capture_visibility, controller, args,
+        );
     }
     ok
 }

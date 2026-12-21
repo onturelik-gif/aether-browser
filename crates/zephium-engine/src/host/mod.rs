@@ -252,6 +252,8 @@ struct ObservedView {
     // native download decision, never document presentation or file access.
     #[cfg(any(target_os = "macos", target_os = "windows"))]
     download_surface_intent: Arc<AtomicBool>,
+    #[cfg(target_os = "windows")]
+    capture_visibility: Rc<crate::platform::windows::CaptureVisibility>,
     event_permit: EventPermit,
     navigation: NavigationEpochTracker,
     // Shared with every stage that can reveal this exact physical view.

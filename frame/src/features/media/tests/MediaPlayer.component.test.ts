@@ -4,12 +4,18 @@ import "$styles/global.css";
 import type { MediaPlayerView } from "$shared/ipc/bindings";
 import { emitNativeEvent } from "$shared/testing/native-events";
 import { mediaPlayer } from "$domain/media-player";
+import { tabs } from "$domain/tabs";
+import { revision } from "$shared/testing/fixtures";
 import MediaPlayer from "../components/MediaPlayer.svelte";
 
 const native = vi.hoisted(() => ({ player: vi.fn(), mute: vi.fn(), settle: vi.fn() }));
 vi.mock("$shared/ipc/bindings", async () => {
   const { mockBindings } = await import("$shared/testing/bindings");
-  return mockBindings({ mediaPlayer: native.player, tabSetMuted: native.mute });
+  return mockBindings({
+    mediaPlayer: native.player,
+    tabSetMuted: native.mute,
+    tabsBootstrap: async () => {},
+  });
 });
 vi.mock("$domain/operations", async (original) => ({
   ...(await original<typeof import("$domain/operations")>()),
@@ -35,35 +41,58 @@ function view(overrides: Partial<MediaPlayerView> = {}): MediaPlayerView {
   };
 }
 
+let sequence = 1000;
+function emitPlayer(player: MediaPlayerView | null) {
+  emitNativeEvent("mediaPlayerChanged", {
+    profile_id: "media-test",
+    projection_revision: revision(++sequence),
+    player,
+  });
+}
+
 beforeEach(async () => {
   vi.clearAllMocks();
   native.player.mockResolvedValue({ accepted: true, operation_id: "player" });
   native.mute.mockResolvedValue({ accepted: true, operation_id: "mute" });
   native.settle.mockResolvedValue({ outcome: "applied", disposition: null });
+  await tabs.init();
+  emitNativeEvent("itemsChanged", {
+    projection_revision: revision(++sequence),
+    profile: { id: "media-test", name: "Test", kind: "default" },
+    spaces: [],
+    active_space_id: null,
+    nodes: [],
+    tabs: [],
+    active: null,
+    split_group: null,
+  });
   await mediaPlayer.init();
 });
 
-afterEach(() => mediaPlayer.dispose());
+afterEach(() => {
+  mediaPlayer.dispose();
+  tabs.dispose();
+});
 
 test("nothing shows until native names a player, and it goes when native says so", async () => {
   const screen = await render(MediaPlayer);
   expect(screen.container.querySelector("section")).toBeNull();
-  emitNativeEvent("mediaPlayerChanged", view());
+  emitPlayer(view());
   await expect.element(screen.getByRole("region", { name: "Now playing" })).toBeInTheDocument();
   await expect.element(screen.getByText("Night Drive")).toBeInTheDocument();
   await expect.element(screen.getByText("Neon Coast")).toBeInTheDocument();
-  emitNativeEvent("mediaPlayerChanged", null);
+  emitPlayer(null);
   await expect.poll(() => screen.container.querySelector("section")).toBeNull();
 });
 
 test("the compact card plays, pauses and mutes its tab", async () => {
   const screen = await render(MediaPlayer);
-  emitNativeEvent("mediaPlayerChanged", view());
+  emitPlayer(view());
   await screen.getByRole("button", { name: "Pause", exact: true }).click();
   expect(native.player).toHaveBeenLastCalledWith("tab-1", { kind: "pause" });
   await screen.getByRole("button", { name: "Mute tab" }).click();
   expect(native.mute).toHaveBeenLastCalledWith("tab-1", true);
-  emitNativeEvent("mediaPlayerChanged", view({ playing: false, muted: true }));
+  emitPlayer(view({ playing: false, muted: true }));
   await screen.getByRole("button", { name: "Play", exact: true }).click();
   expect(native.player).toHaveBeenLastCalledWith("tab-1", { kind: "play" });
   const unmute = screen.getByRole("button", { name: "Unmute tab" });
@@ -72,7 +101,7 @@ test("the compact card plays, pauses and mutes its tab", async () => {
 
 test("the rest opens under the pointer: progress, times, picture in picture and close", async () => {
   const screen = await render(MediaPlayer);
-  emitNativeEvent("mediaPlayerChanged", view({ playing: false }));
+  emitPlayer(view({ playing: false }));
   const card = screen.getByRole("region", { name: "Now playing" });
   await expect.element(card).toBeInTheDocument();
   const more = card.element().querySelector(".media-more")!;
@@ -90,7 +119,7 @@ test("the rest opens under the pointer: progress, times, picture in picture and 
 
 test("seeking asks native and holds its place until the page answers", async () => {
   const screen = await render(MediaPlayer);
-  emitNativeEvent("mediaPlayerChanged", view({ playing: false }));
+  emitPlayer(view({ playing: false }));
   await screen.getByRole("region", { name: "Now playing" }).hover();
   const slider = screen.getByRole("slider", { name: "Playback position" });
   const input = slider.element() as HTMLInputElement;
@@ -102,7 +131,7 @@ test("seeking asks native and holds its place until the page answers", async () 
 
 test("a live stream shows that it is live instead of a length", async () => {
   const screen = await render(MediaPlayer);
-  emitNativeEvent("mediaPlayerChanged", view({ duration: null, can_pip: false }));
+  emitPlayer(view({ duration: null, can_pip: false }));
   await screen.getByRole("region", { name: "Now playing" }).hover();
   await expect.element(screen.getByText("Live")).toBeInTheDocument();
   expect(screen.container.querySelector("input[type=range]")).toBeNull();
@@ -111,7 +140,7 @@ test("a live stream shows that it is live instead of a length", async () => {
 
 test("the site goes to the tab, and the rail's disc plays or pauses", async () => {
   const screen = await render(MediaPlayer);
-  emitNativeEvent("mediaPlayerChanged", view());
+  emitPlayer(view());
   await screen.getByRole("button", { name: "Go to the tab playing Night Drive" }).click();
   expect(native.player).toHaveBeenLastCalledWith("tab-1", { kind: "show" });
   screen.unmount();
@@ -122,7 +151,7 @@ test("the site goes to the tab, and the rail's disc plays or pauses", async () =
 
 test("without engine mute the player offers none", async () => {
   const screen = await render(MediaPlayer);
-  emitNativeEvent("mediaPlayerChanged", view({ can_mute: false }));
+  emitPlayer(view({ can_mute: false }));
   await expect
     .element(screen.getByRole("button", { name: "Pause", exact: true }))
     .toBeInTheDocument();
@@ -131,7 +160,7 @@ test("without engine mute the player offers none", async () => {
 
 test("the card sits flush with the column's edges, which the window already insets", async () => {
   const screen = await render(MediaPlayer);
-  emitNativeEvent("mediaPlayerChanged", view());
+  emitPlayer(view());
   const card = screen.getByRole("region", { name: "Now playing" });
   await expect.element(card).toBeInTheDocument();
   const edges = card.element().getBoundingClientRect();

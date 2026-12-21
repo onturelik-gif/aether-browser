@@ -90,6 +90,14 @@ pub struct MediaPlayerView {
     pub can_mute: bool,
 }
 
+/// A player update, including an empty one, belongs to exactly one chrome scope.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+pub struct ScopedMediaPlayerView {
+    pub profile_id: Option<String>,
+    pub projection_revision: String,
+    pub player: Option<MediaPlayerView>,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, Type)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum MediaPlayerAction {
@@ -1870,8 +1878,8 @@ pub enum Projection {
     /// The newest tabs the focused profile can reopen by name, for the menus.
     /// Sent only when that list changes; icons are not part of it.
     RecentlyClosed(Vec<ClosedTabView>),
-    /// The sidebar's player, sent when it changes; `None` hides it.
-    MediaPlayer(Option<MediaPlayerView>),
+    /// The sidebar's player, sent when either its scope or its media changes.
+    MediaPlayer(ScopedMediaPlayerView),
     MiniOpened(MiniOpenedView),
     Mini(MiniView),
     MiniClosed(MiniClosedView),
