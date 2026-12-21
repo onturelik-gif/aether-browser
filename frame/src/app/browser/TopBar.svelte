@@ -85,7 +85,6 @@
   let displayUnits = $derived(sidebarDisplayUnits("today", tree.today, tabs.splitGroup()));
   const folded = new SvelteSet<string>();
   let hiddenUnits = $derived(collapsedSidebarUnits(displayUnits, folded, tabs.activeId()));
-
   let activeId = $derived(tabs.activeId());
   let activeTab = $derived(tabs.activeTab());
   let incognito = $derived(tabs.profile()?.kind === "incognito");
@@ -108,6 +107,17 @@
   let canScrollRight = $state(false);
   let hasTabOverflow = $derived(canScrollLeft || canScrollRight);
 
+  $effect.pre(() => {
+    const views = tabs.tabs();
+    const focused = document.activeElement;
+    if (!focused?.matches(".tab-audio") || !tabStripEl?.contains(focused)) return;
+    const row = focused.closest<HTMLElement>("[data-topbar-tab]");
+    const view = views.find((item) => item.id === row?.dataset.topbarTab);
+    // Mute/unmute and selection retain the speaker. If the audio
+    // projection disappears, return keyboard focus to this same tab.
+    if (view && !view.audio) row?.focus({ preventScroll: true });
+  });
+
   function updateTabStripScroll() {
     if (!tabStripEl) {
       canScrollLeft = false;
@@ -126,7 +136,14 @@
     if (!id || !tabStripEl) return;
     if (tabStripEl.scrollWidth <= tabStripEl.clientWidth) return;
     const el = tabStripEl.querySelector<HTMLElement>(`[data-topbar-tab="${CSS.escape(id)}"]`);
-    el?.scrollIntoView({ inline: "nearest", block: "nearest", behavior: "instant" });
+    if (!el) return;
+    const strip = tabStripEl.getBoundingClientRect();
+    const item = el.getBoundingClientRect();
+    const offset =
+      item.left < strip.left ? item.left - strip.left :
+      item.right > strip.right ? item.right - strip.right :
+      0;
+    if (offset !== 0) tabStripEl.scrollBy({ left: offset, behavior: "instant" });
   }
 
   let scrollUpdateRaf = 0;
@@ -144,16 +161,25 @@
     });
   }
 
-  function scrollTabStripBy(delta: number) {
-    tabStripEl?.scrollBy({ left: delta, behavior: reducedMotion() ? "instant" : "smooth" });
+  function scrollTabStripBy(direction: -1 | 1) {
+    if (!tabStripEl) return;
+    const step = Math.max(40, tabStripEl.clientWidth - 36);
+    tabStripEl.scrollBy({ left: direction * step, behavior: reducedMotion() ? "instant" : "smooth" });
   }
 
   $effect(() => {
-    if (!tabStripEl) return;
+    const strip = tabStripEl;
+    if (!strip) return;
     updateTabStripScroll();
     const ro = new ResizeObserver(() => scheduleTabStripScrollUpdate(true));
-    ro.observe(tabStripEl);
+    ro.observe(strip);
+    // WebView2 starts middle-button panning on the press, before auxclick.
+    const preventMiddlePan = (event: MouseEvent) => {
+      if (event.button === 1) event.preventDefault();
+    };
+    strip.addEventListener("mousedown", preventMiddlePan);
     return () => {
+      strip.removeEventListener("mousedown", preventMiddlePan);
       ro.disconnect();
       if (scrollUpdateRaf) {
         cancelAnimationFrame(scrollUpdateRaf);
@@ -163,7 +189,8 @@
   });
 
   $effect(() => {
-    void displayUnits.length;
+    void displayUnits;
+    void hiddenUnits;
     scheduleTabStripScrollUpdate();
   });
 
@@ -211,7 +238,7 @@
         if (offset < rect.width) return { before: null, group: groupFolderId };
       } else if (topbarTab) {
         if (offset < rect.width / 2) return { before: topbarTab, group: parentGroup ?? null };
-        if (parentGroup && groupLast && offset < rect.width - 12) {
+        if (parentGroup && groupLast && offset < rect.width - Math.min(12, rect.width / 4)) {
           return { before: null, group: parentGroup };
         }
       }
@@ -390,7 +417,7 @@
       tabDropAtEnd = false;
       return;
     }
-    if (!tabStripEl) return;
+    if (!tabStripEl || tabStripEl.scrollWidth - tabStripEl.clientWidth <= 2) return;
     const edge = 36;
     const dir =
       g.x < stripRect.left + edge ? -1 : g.x > stripRect.right - edge ? 1 : 0;
@@ -461,7 +488,7 @@
       e.preventDefault();
       const unit = findGroupUnit(groupDragKey);
       groupDragKey = null;
-      if (e.target !== tabStripEl && !(e.target instanceof Element && e.target.closest(".topbar-drag-spacer"))) return;
+      if (e.target !== tabStripEl && !(e.target instanceof Element && e.target.closest(".drag-space"))) return;
       if (unit?.kind === "folder" && unit.groupMeta?.persisted) {
         const id = unit.groupMeta.folderId ?? unit.node.id;
         void commands.runCommand(`group.move=${id}|`).catch(() => {});
@@ -491,7 +518,7 @@
     const y = Number(ys);
     const url = payload.slice(sep + 1);
     if (!Number.isFinite(x) || !Number.isFinite(y) || !url) return;
-    const rowRect = headerEl?.querySelector(".topbar-tabs-row")?.getBoundingClientRect();
+    const rowRect = headerEl?.querySelector(".tab-row")?.getBoundingClientRect();
     if (!rowRect) return;
     if (x >= rowRect.left && x <= rowRect.right && y >= 0 && y <= rowRect.bottom + 8) {
       const target = computeTabDrop(x, new Set());
@@ -660,7 +687,7 @@
     if (!stripMenu && !groupMenu) return;
     const onDown = (e: PointerEvent) => {
       const target = e.target as HTMLElement | null;
-      if (target?.closest(".topbar-ctx-menu")) return;
+      if (target?.closest(".ctx-menu")) return;
       closeTopMenus();
     };
     const onKey = (e: KeyboardEvent) => {
@@ -759,7 +786,7 @@
     if (!spaceOpen) return;
     const onDown = (e: PointerEvent) => {
       const target = e.target as HTMLElement | null;
-      if (target?.closest(".topbar-space-popover") || target?.closest(".topbar-space-chip")) return;
+      if (target?.closest(".space-pop") || target?.closest(".space-chip")) return;
       closeTopSpaceMenu();
     };
     const onKey = (e: KeyboardEvent) => {
@@ -992,7 +1019,7 @@
     onSelect(id);
   }
 
-  function handleTabMouseUp(event: MouseEvent, id: string, closable: boolean) {
+  function handleTabAuxClick(event: MouseEvent, id: string, closable: boolean) {
     if (event.button === 1 && closable) {
       event.preventDefault();
       tabs.close(id);
@@ -1097,7 +1124,7 @@
   <!-- Row 1: Classic Chrome/Edge horizontal tab strip with horizontal tab groups & drag-to-split -->
   <!-- svelte-ignore a11y_no_static_element_interactions -->
   <div
-    class="topbar-tabs-row"
+    class="tab-row"
     data-tauri-drag-region
     {...stripMiddleClick}
     ondragover={onStripDragOver}
@@ -1105,7 +1132,7 @@
     ondrop={onStripDrop}
     oncontextmenu={(e) => {
       const target = e.target as HTMLElement | null;
-      if (target?.closest(".topbar-tab") || target?.closest(".topbar-group-chip") || target?.closest(".topbar-space-chip")) return;
+      if (target?.closest(".strip-tab") || target?.closest(".group-chip") || target?.closest(".space-chip")) return;
       openStripMenu(e);
     }}
   >
@@ -1113,46 +1140,34 @@
       <button
         bind:this={spaceChipEl}
         type="button"
-        class="topbar-space-chip"
+        class="space-chip"
         class:in-vault={inVault}
         title={inVault ? "Özel Alan (İzole)" : `Alan: ${activeSpace.name}`}
         onclick={toggleTopSpaceMenu}
       >
         <SpaceGlyph icon={activeSpace.icon} color={activeSpace.color} />
-        <span class="topbar-space-name">{inVault ? "Özel Alan" : activeSpace.name}</span>
+        <span class="ellipsis">{inVault ? "Özel Alan" : activeSpace.name}</span>
       </button>
     {/if}
     {#if hasTabOverflow}
       <button
         type="button"
-        class="topbar-strip-scroll"
+        class="strip-arrow"
         disabled={!canScrollLeft}
         aria-label="Sekmeleri sola kaydır"
         title="Sekmeleri sola kaydır"
-        onclick={() => scrollTabStripBy(-262)}
+        onclick={() => scrollTabStripBy(-1)}
       >
         <Icon icon={ArrowLeft01Icon} size={13} strokeWidth={2} />
       </button>
     {/if}
     <div
       bind:this={tabStripEl}
-      class="topbar-tab-strip"
+      class="tab-strip"
       role="tablist"
       aria-label="Sekmeler"
-      data-overflow-left={canScrollLeft || undefined}
-      data-overflow-right={canScrollRight || undefined}
       data-drop-end={tabDropAtEnd || undefined}
       onscroll={updateTabStripScroll}
-      onwheel={(e) => {
-        if (!tabStripEl) return;
-        const max = tabStripEl.scrollWidth - tabStripEl.clientWidth;
-        if (max <= 2) return;
-        const delta = Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY;
-        if (delta !== 0) {
-          tabStripEl.scrollLeft += delta;
-          e.preventDefault();
-        }
-      }}
     >
       {#each displayUnits as unit (unit.key)}
         {#if unit.kind === "folder"}
@@ -1161,9 +1176,11 @@
           {@const colorIdx = unit.groupMeta?.colorIndex ?? 0}
           <button
             type="button"
-            class={`topbar-group-chip aether-tint-${colorIdx}`}
+            class={`group-chip aether-tint-${colorIdx}`}
             draggable="true"
             data-collapsed={collapsed || undefined}
+            aria-label={groupLabel(unit.key, unit.node.kind.name)}
+            aria-expanded={!collapsed}
             data-group-folder-id={folderId ?? undefined}
             data-drop-before={(folderId && tabDropBefore === folderId) || undefined}
             data-drop-inside={(folderId && dropIntoGroup === folderId) || undefined}
@@ -1209,9 +1226,9 @@
                 fallback={Globe02Icon}
               />
             {/if}
-            <span class="topbar-group-label">{groupLabel(unit.key, unit.node.kind.name)}</span>
+            <span class="group-label ellipsis">{groupLabel(unit.key, unit.node.kind.name)}</span>
             {#if collapsed && unit.groupMeta}
-              <span class="topbar-group-count">{unit.groupMeta.count}</span>
+              <span class="group-count">{unit.groupMeta.count}</span>
             {/if}
           </button>
         {:else if !hiddenUnits.has(unit.key)}
@@ -1221,12 +1238,15 @@
             {@const colorIdx = unit.kind === "tab" ? unit.groupColorIndex : undefined}
             <div
               class={[
-                "topbar-tab",
-                colorIdx !== undefined ? `topbar-tab-grouped aether-tint-${colorIdx}` : "",
+                "strip-tab",
+                colorIdx !== undefined ? `tab-grouped aether-tint-${colorIdx}` : "",
               ].join(" ")}
               role="tab"
               tabindex={active ? 0 : -1}
               aria-selected={active}
+              aria-label={tab.title || m.untitled_tab()}
+              data-dual={(active && closable && !!tab.audio) || undefined}
+              data-has-audio={!!tab.audio || undefined}
               data-topbar-tab={tab.id}
               data-parent-group={unit.kind === "tab"
                 ? unit.node.parent_id
@@ -1268,7 +1288,7 @@
               onpointerup={(e) => drag.up(e)}
               onpointercancel={(e) => drag.cancel(e)}
               onclick={() => selectTab(tab.id)}
-              onmouseup={(e) => handleTabMouseUp(e, tab.id, closable)}
+              onauxclick={(e) => handleTabAuxClick(e, tab.id, closable)}
               oncontextmenu={(e) => {
                 e.preventDefault();
                 drag.abandon();
@@ -1282,7 +1302,7 @@
                 }
               }}
             >
-              <span class="topbar-tab-icon">
+              <span class="tab-icon">
                 <FavIcon
                   image={favicons.image(tab.icon)}
                   tone={favicons.tone(tab.icon)}
@@ -1292,29 +1312,32 @@
                   fallback={Globe02Icon}
                 />
               </span>
-              <span class="topbar-tab-title" data-zephium-tab-label>
+              <span class="tab-title ellipsis" data-zephium-tab-label>
                 {tab.title || m.untitled_tab()}
               </span>
               {#if tab.audio}
                 <button
                   type="button"
-                  class="topbar-tab-audio"
+                  class="tab-audio strip-btn"
                   title={tab.audio.muted ? m.tab_unmute() : m.tab_mute()}
-                  aria-label={tab.audio.muted ? m.tab_unmute() : m.tab_mute()}
+                  aria-label={tab.audio.can_mute
+                    ? (tab.audio.muted ? m.tab_unmute() : m.tab_mute())
+                    : (tab.audio.muted ? m.tab_audio_muted() : m.tab_audio_playing())}
                   aria-pressed={tab.audio.muted}
+                  aria-disabled={!tab.audio.can_mute || undefined}
                   onpointerdown={(e) => e.stopPropagation()}
                   onclick={(e) => {
                     e.stopPropagation();
-                    void tabs.setMuted(tab.id, !tab.audio?.muted);
+                    if (tab.audio?.can_mute) void tabs.setMuted(tab.id, !tab.audio.muted);
                   }}
                 >
                   <Icon icon={tab.audio.muted ? VolumeOffIcon : VolumeHighIcon} size={12} />
                 </button>
               {/if}
-              {#if closable}
+              {#if active && closable}
                 <button
                   type="button"
-                  class="topbar-tab-close"
+                  class="tab-close strip-btn"
                   title={m.close_named_tab({ title: tab.title || m.untitled_tab() })}
                   aria-label={m.close_named_tab({ title: tab.title || m.untitled_tab() })}
                   onpointerdown={(e) => e.stopPropagation()}
@@ -1325,6 +1348,8 @@
                 >
                   <Icon icon={Cancel01Icon} size={11} strokeWidth={2} />
                 </button>
+              {:else if !tab.audio}
+                <span class="tab-slot" aria-hidden="true"></span>
               {/if}
             </div>
           {/each}
@@ -1334,33 +1359,33 @@
     {#if hasTabOverflow}
       <button
         type="button"
-        class="topbar-strip-scroll"
+        class="strip-arrow"
         disabled={!canScrollRight}
         aria-label="Sekmeleri sağa kaydır"
         title="Sekmeleri sağa kaydır"
-        onclick={() => scrollTabStripBy(262)}
+        onclick={() => scrollTabStripBy(1)}
       >
         <Icon icon={ArrowRight01Icon} size={13} strokeWidth={2} />
       </button>
     {/if}
     <button
       type="button"
-      class="topbar-newtab"
+      class="tab-plus strip-btn"
       title="Yeni Sekme"
       aria-label="Yeni Sekme"
       onclick={() => tabs.open()}
     >
       <Icon icon={PlusSignIcon} size={15} />
     </button>
-    <div class="topbar-drag-spacer" data-tauri-drag-region></div>
+    <div class="drag-space" data-tauri-drag-region></div>
   </div>
 
   <!-- Row 2: Navigation + Address Bar + Extensions + Sidebar Toggle + Settings -->
-  <div class="topbar-nav-row">
-    <div class="topbar-nav-group">
+  <div class="nav-row">
+    <div class="nav-group">
       <button
         type="button"
-        class="topbar-icon-btn"
+        class="nav-icon strip-btn"
         disabled={!activeTab?.can_go_back}
         title="Geri"
         aria-label="Geri"
@@ -1370,7 +1395,7 @@
       </button>
       <button
         type="button"
-        class="topbar-icon-btn"
+        class="nav-icon strip-btn"
         disabled={!activeTab?.can_go_forward}
         title="İleri"
         aria-label="İleri"
@@ -1380,7 +1405,7 @@
       </button>
       <button
         type="button"
-        class="topbar-icon-btn"
+        class="nav-icon strip-btn"
         title="Yenile"
         aria-label="Yenile"
         onclick={() => tabs.reloadActive()}
@@ -1389,7 +1414,7 @@
       </button>
     </div>
 
-    <div class="topbar-address">
+    <div class="page-address">
       <AddressField isTopBar>
         {#snippet trailing(page)}
           <UtilityTray
@@ -1420,11 +1445,11 @@
       </AddressField>
     </div>
 
-    <div class="topbar-nav-group">
+    <div class="nav-group">
       {#if updateReady || updateBusy}
         <button
           type="button"
-          class="topbar-update-pill"
+          class="update-pill"
           disabled={updateBusy}
           title="Güncelleme hazır — sessizce kurmak ve Aether'i yeniden başlatmak için tıklayın"
           onclick={() => void updates.relaunch()}
@@ -1433,14 +1458,14 @@
           <span>{updateBusy ? "Güncelleniyor…" : "Yeniden başlat ve güncelle"}</span>
         </button>
       {/if}
-      <div class="topbar-pinned-wrap">
+      <div class="pin-wrap">
         <PinnedExtensions alwaysVisible />
       </div>
       <Disclosure
         label="Eklentiler"
         triggerTitle="Eklentiler"
-        triggerClass="topbar-icon-btn"
-        panelClass="utilities-panel topbar-floating-panel sidebar-softens"
+        triggerClass="nav-icon strip-btn"
+        panelClass="utilities-panel float-panel sidebar-softens"
         align="end"
         onopen={() => {
           extOpen = true;
@@ -1453,15 +1478,15 @@
         {#snippet trigger()}
           <Icon icon={PuzzleIcon} size={15} />
         {/snippet}
-        <div class="topbar-ext-popup">
+        <div class="ext-panel">
           <ExtensionsSection />
         </div>
       </Disclosure>
       <Disclosure
         label="İndirilenler"
         triggerTitle="İndirilenler"
-        triggerClass="topbar-icon-btn"
-        panelClass="topbar-dl-panel topbar-floating-panel sidebar-softens"
+        triggerClass="nav-icon strip-btn"
+        panelClass="dl-panel float-panel sidebar-softens"
         align="end"
         onopen={() => {
           dlOpen = true;
@@ -1473,12 +1498,12 @@
         }}
       >
         {#snippet trigger()}
-          <span class="topbar-dl-trigger">
+          <span class="dl-trigger">
             <Icon icon={Download04Icon} size={15} />
             {#if dlActive}
-              <span class="topbar-dl-dot topbar-dl-dot-active" aria-hidden="true"></span>
+              <span class="dl-dot dl-active" aria-hidden="true"></span>
             {:else if dlUnseenCompleted}
-              <span class="topbar-dl-dot topbar-dl-dot-done" aria-hidden="true"></span>
+              <span class="dl-dot dl-done" aria-hidden="true"></span>
             {/if}
           </span>
         {/snippet}
@@ -1494,7 +1519,7 @@
       </Disclosure>
       <button
         type="button"
-        class="topbar-icon-btn"
+        class="nav-icon strip-btn"
         data-pinned={topPinned || undefined}
         title={topPinned ? "Üst çubuğu otomatik gizle" : "Üst çubuğu sabitle"}
         aria-label={topPinned ? "Üst çubuğu otomatik gizle" : "Üst çubuğu sabitle"}
@@ -1504,7 +1529,7 @@
       </button>
       <button
         type="button"
-        class="topbar-icon-btn"
+        class="nav-icon strip-btn"
         title="Sol Kenar Çubuğuna Geç"
         aria-label="Sol Kenar Çubuğuna Geç"
         onclick={switchToSidebar}
@@ -1513,7 +1538,7 @@
       </button>
       <button
         type="button"
-        class="topbar-icon-btn"
+        class="nav-icon strip-btn"
         title="Ayarlar"
         aria-label="Ayarlar"
         onclick={onSettings}
@@ -1523,8 +1548,8 @@
       <ToolShelf
         direction="down"
         align="end"
-        triggerClass="topbar-icon-btn topbar-profile-btn"
-        panelClass="shelf-stack topbar-floating-panel sidebar-softens"
+        triggerClass="nav-icon strip-btn topbar-profile-btn"
+        panelClass="shelf-stack float-panel sidebar-softens"
         onopen={() => {
           profileOpen = true;
           clearTimeout(linger);
@@ -1538,17 +1563,17 @@
 
   <!-- Row 3: Incognito Controls OR Classic Bookmarks / Favorites Bar -->
   {#if incognito}
-    <div class="topbar-private-row" role="group" aria-label={m.private_title()}>
-      <span class="topbar-private-badge">
+    <div class="private-row" role="group" aria-label={m.private_title()}>
+      <span class="private-badge">
         <Icon icon={IncognitoIcon} size={14} />
         <span>{m.private_title()}</span>
       </span>
-      <span class="topbar-private-hint">{m.private_explain()}</span>
-      <div class="topbar-private-actions">
+      <span class="private-hint ellipsis">{m.private_explain()}</span>
+      <div class="private-actions">
         {#if regularProfileName}
           <button
             type="button"
-            class="topbar-private-btn"
+            class="private-btn"
             title={m.private_back_hint({ name: regularProfileName })}
             onclick={() => void commands.runCommand("window.showRegular").catch(() => {})}
           >
@@ -1558,7 +1583,7 @@
         {/if}
         <button
           type="button"
-          class="topbar-private-btn topbar-private-btn-danger"
+          class="private-btn private-danger"
           title={m.private_close_hint()}
           onclick={() => void commands.runCommand("window.closePrivate").catch(() => {})}
         >
@@ -1570,14 +1595,14 @@
   {:else}
   <div
     bind:this={bookmarksEl}
-    class="topbar-bookmarks-row"
+    class="saved-bar"
     aria-label="Sık Kullanılanlar"
     data-essentials-drop
     data-over={tabDrag.overEssentials()}
     data-drop-end={(bmDrag?.active && bmDrag.dropAtEnd) || undefined}
   >
     {#if pinnedTabs.length === 0}
-      <span class="topbar-bookmarks-empty">Sık kullanılanlara eklemek için bir sekmeyi buraya sürükle</span>
+      <span class="saved-empty">Sık kullanılanlara eklemek için bir sekmeyi buraya sürükle</span>
     {:else}
       {#each pinnedTabs as tab (tab.id)}
         {@const active = tab.id === activeId}
@@ -1585,7 +1610,7 @@
         {@const dropBeforeThis = bmDrag?.active && bmDrag.dropBefore === tab.id}
         <button
           type="button"
-          class="topbar-bookmark-item"
+          class="saved-link"
           data-bookmark-item={tab.id}
           data-active={active || undefined}
           data-dragging={draggingThis || undefined}
@@ -1615,11 +1640,11 @@
             lit
             fallback={Globe02Icon}
           />
-          <span class="topbar-bookmark-label" data-zephium-tab-label>{bookmarkName(tab)}</span>
+          <span class="ellipsis" data-zephium-tab-label>{bookmarkName(tab)}</span>
           {#if tab.audio}
             <!-- svelte-ignore a11y_click_events_have_key_events a11y_no_static_element_interactions -->
             <span
-              class="topbar-bookmark-audio"
+              class="saved-audio"
               role="button"
               tabindex="-1"
               title="Arka plandaki sesi/videoyu durdur"
@@ -1661,7 +1686,7 @@
 {#if spaceOpen && !profiles.inPrivate()}
   <div
     bind:this={spacePopoverEl}
-    class="topbar-space-popover"
+    class="space-pop"
     role="dialog"
     aria-label="Alanlar ve Özel Alan"
     style:left="{spacePopoverPos.x}px"
@@ -1713,14 +1738,14 @@
 
 {#if stripMenu}
   <div
-    class="topbar-ctx-menu"
+    class="ctx-menu"
     role="menu"
     style:left="{stripMenu.x}px"
     style:top="{stripMenu.y}px"
   >
     <button
       type="button"
-      class="topbar-ctx-item"
+      class="ctx-item"
       role="menuitem"
       onclick={() => {
         closeTopMenus();
@@ -1731,7 +1756,7 @@
     </button>
     <button
       type="button"
-      class="topbar-ctx-item"
+      class="ctx-item"
       role="menuitem"
       onclick={() => {
         closeTopMenus();
@@ -1742,7 +1767,7 @@
     </button>
     <button
       type="button"
-      class="topbar-ctx-item"
+      class="ctx-item"
       role="menuitem"
       onclick={() => {
         closeTopMenus();
@@ -1758,14 +1783,14 @@
   {@const gm = groupMenu}
   {@const isCollapsed = isGroupCollapsed(gm.key)}
   <div
-    class="topbar-ctx-menu"
+    class="ctx-menu"
     role="menu"
     style:left="{gm.x}px"
     style:top="{gm.y}px"
   >
     {#if renamingGroup}
       <form
-        class="topbar-ctx-rename"
+        class="ctx-rename"
         onsubmit={(e) => {
           e.preventDefault();
           saveGroupRename();
@@ -1773,20 +1798,20 @@
       >
         <input
           type="text"
-          class="topbar-ctx-input"
+          class="ctx-input"
           bind:value={renameGroupDraft}
           placeholder="Grup adı…"
           {@attach (input) => input.focus()}
         />
-        <button type="submit" class="topbar-ctx-save">Kaydet</button>
+        <button type="submit" class="ctx-save">Kaydet</button>
       </form>
     {:else}
       {#if gm.folderId}
-        <div class="topbar-ctx-colors" role="group" aria-label="Grup rengi">
+        <div class="ctx-colors" role="group" aria-label="Grup rengi">
           {#each GROUP_COLORS as swatch (swatch.index)}
             <button
               type="button"
-              class="topbar-ctx-swatch"
+              class="ctx-swatch"
               class:selected={gm.colorIndex === swatch.index}
               style:background={swatch.hex}
               title={swatch.label}
@@ -1795,11 +1820,11 @@
             ></button>
           {/each}
         </div>
-        <div class="topbar-ctx-sep"></div>
+        <div class="ctx-sep"></div>
       {/if}
       <button
         type="button"
-        class="topbar-ctx-item"
+        class="ctx-item"
         role="menuitem"
         onclick={() => {
           toggleGroup(gm.key, gm.folderId);
@@ -1810,7 +1835,7 @@
       </button>
       <button
         type="button"
-        class="topbar-ctx-item"
+        class="ctx-item"
         role="menuitem"
         onclick={() => {
           renamingGroup = true;
@@ -1820,7 +1845,7 @@
       </button>
       <button
         type="button"
-        class="topbar-ctx-item"
+        class="ctx-item"
         role="menuitem"
         onclick={() => reloadGroupTabs(gm.key)}
       >
@@ -1829,17 +1854,17 @@
       {#if gm.folderId}
         <button
           type="button"
-          class="topbar-ctx-item"
+          class="ctx-item"
           role="menuitem"
           onclick={() => ungroupFolder(gm.folderId!)}
         >
           Grubu Dağıt
         </button>
       {/if}
-      <div class="topbar-ctx-sep"></div>
+      <div class="ctx-sep"></div>
       <button
         type="button"
-        class="topbar-ctx-item danger"
+        class="ctx-item danger"
         role="menuitem"
         onclick={() => closeGroupTabs(gm.key, gm.folderId)}
       >
@@ -1850,6 +1875,21 @@
 {/if}
 
 <style>
+  :global(.aether-topbar .strip-btn) {
+    display: grid;
+    place-items: center;
+    padding: 0;
+    border: 0;
+    flex: none;
+    background: transparent;
+  }
+
+  .ellipsis {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
   .aether-topbar {
     display: flex;
     flex-direction: column;
@@ -1884,12 +1924,12 @@
     pointer-events: auto;
   }
 
-  .topbar-ext-popup {
+  .ext-panel {
     min-width: 240px;
     padding: 4px 0;
   }
 
-  .topbar-update-pill {
+  .update-pill {
     display: inline-flex;
     align-items: center;
     gap: 5px;
@@ -1906,18 +1946,18 @@
     transition: background-color 120ms ease, border-color 120ms ease;
   }
 
-  .topbar-update-pill:hover:not(:disabled) {
+  .update-pill:hover:not(:disabled) {
     background: rgba(16, 185, 129, 0.3);
     border-color: rgba(52, 211, 153, 0.75);
     color: #ecfdf5;
   }
 
-  .topbar-update-pill:disabled {
+  .update-pill:disabled {
     opacity: 0.65;
     cursor: default;
   }
 
-  .topbar-tabs-row {
+  .tab-row {
     display: flex;
     align-items: center;
     height: 36px;
@@ -1925,35 +1965,26 @@
     min-width: 0;
   }
 
-  .aether-topbar[data-windows] .topbar-tabs-row {
+  .aether-topbar[data-windows] .tab-row {
     padding-inline-end: 138px;
   }
 
-  .topbar-tab-strip {
-    --fade-l: black;
-    --fade-r: black;
+  .tab-strip {
     display: flex;
     align-items: center;
     gap: 3px;
-    flex: 0 1 auto;
+    /* Compress at the same available edge, but measure real group labels
+       and rendered tabs rather than reserving space for unfilled chips. */
+    flex: 0 1 max-content;
     min-inline-size: 0;
     max-inline-size: 100%;
-    overflow-x: auto;
-    overflow-y: hidden;
-    scroll-padding-inline: 4px;
-    scrollbar-width: none;
-    mask-image: linear-gradient(to right, var(--fade-l) 0, black 14px, black calc(100% - 14px), var(--fade-r) 100%);
+    /* Leave scrolling to the arrows, active-tab reveal and drag-edge panning.
+       Unlike clip, hidden lets those controls scroll programmatically. */
+    overflow: hidden;
+    overflow-anchor: none;
   }
 
-  .topbar-tab-strip[data-overflow-left] {
-    --fade-l: transparent;
-  }
-
-  .topbar-tab-strip[data-overflow-right] {
-    --fade-r: transparent;
-  }
-
-  .topbar-strip-scroll {
+  .strip-arrow {
     display: grid;
     place-items: center;
     flex: none;
@@ -1965,29 +1996,22 @@
     background: var(--row-hover);
     color: var(--color-muted);
     cursor: pointer;
-    transition:
-      background-color var(--motion-fast) var(--ease-out),
-      color var(--motion-fast) var(--ease-out);
   }
 
-  .topbar-strip-scroll:hover {
+  .strip-arrow:hover {
     background: var(--row-pressed);
     color: var(--color-text);
   }
 
-  .topbar-strip-scroll:disabled {
+  .strip-arrow:disabled {
     visibility: hidden;
   }
 
-  .topbar-tab-strip::-webkit-scrollbar {
-    display: none;
-  }
-
-  .topbar-group-chip[data-drop-inside] {
+  .group-chip[data-drop-inside] {
     outline: 2px solid currentColor;
   }
 
-  .topbar-tab-strip[data-drop-end]::after {
+  .tab-strip[data-drop-end]::after {
     content: "";
     flex: none;
     width: 2px;
@@ -1996,13 +2020,15 @@
     background: #38bdf8;
   }
 
-  .topbar-group-chip {
+  .group-chip {
     display: inline-flex;
     align-items: center;
-    gap: 5px;
-    flex: none;
+    gap: 4px;
+    flex: 0 1 auto;
+    min-inline-size: 46px;
+    max-inline-size: 138px;
     height: 26px;
-    padding: 0 9px;
+    padding: 0 6px;
     margin-inline-start: 2px;
     border: 1px solid rgba(255, 255, 255, 0.14);
     border-radius: 8px;
@@ -2014,18 +2040,21 @@
     transition: background-color 120ms ease, opacity 120ms ease;
   }
 
-  .topbar-group-chip:hover {
+  .group-chip:hover {
     background: var(--group-bg-hover, rgba(110, 145, 190, 0.3));
   }
 
-  .topbar-group-label {
-    max-width: 110px;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
+  .group-chip[data-collapsed] {
+    min-inline-size: 72px;
   }
 
-  .topbar-group-count {
+  .group-label {
+    min-inline-size: 0;
+    max-width: 110px;
+  }
+
+  .group-count {
+    flex: none;
     padding: 0 5px;
     border-radius: 999px;
     background: rgba(255, 255, 255, 0.12);
@@ -2033,53 +2062,83 @@
     font-variant-numeric: tabular-nums;
   }
 
-  .topbar-tab {
+  .strip-tab {
+    container: strip-tab / inline-size;
+    /* Restore the 185px preferred border-box width masked by containment. */
+    contain-intrinsic-inline-size: 173px;
     position: relative;
     display: flex;
     align-items: center;
-    gap: 6px;
+    gap: 4px;
     box-sizing: border-box;
     block-size: 32px;
-    min-inline-size: 128px;
+    min-inline-size: 30px;
     max-inline-size: 200px;
     flex: 1 1 185px;
-    scroll-margin-inline: 6px;
     overflow: hidden;
     padding-block: 0;
-    padding-inline: 8px 6px;
+    padding-inline: 6px;
     border: 0;
     border-radius: var(--radius-row);
     background: transparent;
     color: var(--color-label-secondary);
     font-size: 12.5px;
     cursor: default;
-    transition:
-      background-color var(--motion-fast) var(--ease-out),
-      color var(--motion-fast) var(--ease-out);
   }
 
-  .topbar-tab-grouped {
+  /* Keep the favicon and one trailing control fully usable. */
+  .strip-tab[data-has-audio] {
+    min-inline-size: 55px;
+  }
+
+  .strip-tab[data-active] {
+    min-inline-size: 75px;
+  }
+
+  @container strip-tab (width < 76px) {
+    [data-dual] .tab-icon {
+      display: none;
+    }
+  }
+
+  @container strip-tab (width < 57px) {
+    .strip-tab:not([data-active]) :global(.tab-title) {
+      display: none;
+    }
+  }
+
+  @container strip-tab (width < 43px) {
+    .tab-slot {
+      display: none;
+    }
+
+    .tab-icon {
+      margin-inline: auto;
+    }
+  }
+
+  .tab-grouped {
     background: var(--group-bg, rgba(110, 145, 190, 0.12));
     box-shadow: inset 0 -2px 0 rgba(255, 255, 255, 0.14);
   }
 
-  .topbar-tab:hover {
+  .strip-tab:hover {
     background: var(--row-hover);
     color: var(--color-text);
   }
 
-  .topbar-tab[data-active] {
+  .strip-tab[data-active] {
     background: color-mix(in srgb, var(--color-accent) 18%, var(--color-float));
     color: var(--color-text);
     box-shadow: inset 0 0 0 1px var(--color-accent-soft);
   }
 
-  .topbar-group-chip[data-drop-before],
-  .topbar-tab[data-drop-before] {
+  .group-chip[data-drop-before],
+  .strip-tab[data-drop-before] {
     box-shadow: inset 2px 0 0 var(--color-accent);
   }
 
-  .topbar-tab[data-active]::after {
+  .strip-tab[data-active]::after {
     content: "";
     position: absolute;
     inset-inline: 10px;
@@ -2090,117 +2149,112 @@
     pointer-events: none;
   }
 
-  .topbar-tab-icon {
+  .tab-icon {
     display: grid;
     place-items: center;
     flex: none;
   }
 
-  .topbar-tab-title {
+  .tab-title {
     flex: 1;
     min-inline-size: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
   }
 
-  .topbar-tab-audio {
-    display: grid;
-    place-items: center;
+  :is(.tab-slot, .tab-audio, .tab-close) {
     flex: none;
+    margin-inline-start: auto;
     inline-size: 24px;
     block-size: 24px;
-    padding: 0;
-    border: 0;
+  }
+
+  :is(.tab-audio, .tab-close) {
     border-radius: var(--radius-control-compact);
-    background: transparent;
+  }
+
+  .tab-audio {
     color: var(--color-accent);
     cursor: pointer;
   }
 
-  .topbar-tab-audio:hover {
+  [data-dual] .tab-audio {
+    padding-inline-start: 6px;
+  }
+
+  .tab-audio + .tab-close {
+    margin-inline-start: 0;
+  }
+
+  .tab-audio:hover {
     background: var(--row-pressed);
   }
 
-  .topbar-tab-close {
-    display: grid;
-    place-items: center;
-    flex: none;
-    inline-size: 24px;
-    block-size: 24px;
-    padding: 0;
-    border: 0;
-    border-radius: var(--radius-control-compact);
-    background: transparent;
+  .tab-close {
     color: var(--color-muted);
     cursor: default;
+  }
+
+  :is(.strip-arrow, .strip-tab, .tab-close) {
     transition:
       background-color var(--motion-fast) var(--ease-out),
       color var(--motion-fast) var(--ease-out);
   }
 
-  .topbar-tab-close:hover {
+  .tab-close:hover {
     background: var(--row-pressed);
     color: var(--color-text);
   }
 
-  .topbar-tab:focus-visible,
-  .topbar-tab-audio:focus-visible,
-  .topbar-tab-close:focus-visible,
-  .topbar-strip-scroll:focus-visible {
+  .strip-tab:focus-visible,
+  .tab-audio:focus-visible,
+  .tab-close:focus-visible,
+  .strip-arrow:focus-visible {
     outline: 2px solid var(--color-accent);
     outline-offset: -2px;
   }
 
   @media (prefers-reduced-motion: reduce) {
-    .topbar-tab,
-    .topbar-tab-audio,
-    .topbar-tab-close,
-    .topbar-strip-scroll {
+    .strip-tab,
+    .tab-audio,
+    .tab-close,
+    .strip-arrow {
       transition: none;
     }
   }
 
   @media (forced-colors: active) {
-    .topbar-tab[data-active] {
+    .strip-tab[data-active] {
       background: Canvas;
       outline: 2px solid Highlight;
       outline-offset: -2px;
     }
 
-    .topbar-tab[data-active]::after {
+    .strip-tab[data-active]::after {
       background: Highlight;
       forced-color-adjust: none;
     }
   }
 
-  .topbar-newtab {
-    display: grid;
-    place-items: center;
-    flex: none;
+  .tab-plus {
     width: 28px;
     height: 28px;
-    padding: 0;
-    border: 0;
     border-radius: 8px;
-    background: transparent;
     color: var(--color-label-secondary);
     cursor: default;
     transition: background-color 120ms ease, color 120ms ease;
   }
 
-  .topbar-newtab:hover {
+  .tab-plus:hover {
     background: var(--row-hover, rgba(255, 255, 255, 0.08));
     color: var(--color-text);
   }
 
-  .topbar-drag-spacer {
+  .drag-space {
     flex: 1 0 12px;
     min-inline-size: 12px;
     block-size: 100%;
   }
 
-  .topbar-bookmark-audio {
+  .saved-audio {
     display: inline-grid;
     place-items: center;
     width: 16px;
@@ -2211,12 +2265,12 @@
     flex: none;
   }
 
-  .topbar-bookmark-audio:hover {
+  .saved-audio:hover {
     background: rgba(239, 68, 68, 0.25);
     color: #f87171;
   }
 
-  .topbar-space-chip {
+  .space-chip {
     display: inline-flex;
     align-items: center;
     gap: 6px;
@@ -2235,23 +2289,17 @@
     transition: background-color 120ms ease, border-color 120ms ease;
   }
 
-  .topbar-space-chip:hover {
+  .space-chip:hover {
     background: rgba(255, 255, 255, 0.1);
   }
 
-  .topbar-space-chip.in-vault {
+  .space-chip.in-vault {
     background: rgba(99, 102, 241, 0.22);
     border-color: rgba(129, 140, 248, 0.45);
     color: #e0e7ff;
   }
 
-  .topbar-space-name {
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-
-  .topbar-space-popover {
+  .space-pop {
     position: fixed;
     z-index: 1250;
     width: 248px;
@@ -2262,7 +2310,7 @@
     box-shadow: 0 12px 32px rgba(0, 0, 0, 0.48);
   }
 
-  .topbar-ctx-menu {
+  .ctx-menu {
     position: fixed;
     z-index: 1200;
     min-width: 204px;
@@ -2276,7 +2324,7 @@
     gap: 2px;
   }
 
-  .topbar-ctx-item {
+  .ctx-item {
     display: flex;
     align-items: center;
     width: 100%;
@@ -2288,21 +2336,24 @@
     font-size: 12.5px;
     text-align: left;
     cursor: default;
+
+    &:hover {
+      background: var(--row-hover, rgba(255, 255, 255, 0.1));
+    }
+
+    &.danger {
+      color: #f87171;
+    }
+
+    &.danger:hover {
+      background: rgba(239, 68, 68, 0.16);
+    }
   }
 
-  .topbar-ctx-item:hover {
-    background: var(--row-hover, rgba(255, 255, 255, 0.1));
-  }
 
-  .topbar-ctx-item.danger {
-    color: #f87171;
-  }
 
-  .topbar-ctx-item.danger:hover {
-    background: rgba(239, 68, 68, 0.16);
-  }
 
-  .topbar-ctx-colors {
+  .ctx-colors {
     display: flex;
     align-items: center;
     justify-content: space-between;
@@ -2310,7 +2361,7 @@
     padding: 6px 8px;
   }
 
-  .topbar-ctx-swatch {
+  .ctx-swatch {
     width: 18px;
     height: 18px;
     border-radius: 999px;
@@ -2320,28 +2371,28 @@
     transition: transform 0.12s ease, border-color 0.12s ease;
   }
 
-  .topbar-ctx-swatch:hover {
+  .ctx-swatch:hover {
     transform: scale(1.15);
   }
 
-  .topbar-ctx-swatch.selected {
+  .ctx-swatch.selected {
     border-color: #ffffff;
     box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.35);
   }
 
-  .topbar-ctx-sep {
+  .ctx-sep {
     height: 1px;
     margin: 3px 6px;
     background: rgba(255, 255, 255, 0.1);
   }
 
-  .topbar-ctx-rename {
+  .ctx-rename {
     display: flex;
     gap: 4px;
     padding: 4px;
   }
 
-  .topbar-ctx-input {
+  .ctx-input {
     flex: 1;
     min-width: 0;
     height: 26px;
@@ -2354,7 +2405,7 @@
     outline: none;
   }
 
-  .topbar-ctx-save {
+  .ctx-save {
     height: 26px;
     padding: 0 8px;
     border: 0;
@@ -2365,27 +2416,27 @@
     cursor: pointer;
   }
 
-  .topbar-nav-row {
+  .nav-row {
     display: flex;
     align-items: center;
     gap: 8px;
     height: 36px;
   }
 
-  .topbar-nav-group {
+  .nav-group {
     display: flex;
     align-items: center;
     gap: 4px;
     flex: none;
   }
 
-  .topbar-pinned-wrap {
+  .pin-wrap {
     display: flex;
     align-items: center;
     flex: none;
   }
 
-  :global(.aether-topbar .topbar-pinned-wrap:has(.pins)::after) {
+  :global(.aether-topbar .pin-wrap:has(.pins)::after) {
     content: "";
     width: 1px;
     height: 16px;
@@ -2394,61 +2445,56 @@
     flex: none;
   }
 
-  :global(.aether-topbar .topbar-pinned-wrap .pins) {
+  :global(.aether-topbar .pin-wrap .pins) {
     gap: 4px;
   }
 
-  :global(.aether-topbar .topbar-pinned-wrap .pin) {
+  :global(.aether-topbar .pin-wrap .pin) {
     inline-size: 30px;
     block-size: 30px;
     border-radius: 8px;
   }
 
-  :global(.aether-topbar .topbar-icon-btn) {
-    display: grid;
-    place-items: center;
+  :global(.aether-topbar .nav-icon) {
     width: 30px;
     height: 30px;
-    padding: 0;
-    border: 0;
     border-radius: 8px;
-    flex: none;
-    background: transparent;
     color: var(--color-label-secondary);
     cursor: default;
     transition: background-color 120ms ease, color 120ms ease;
   }
 
-  :global(.aether-topbar .topbar-icon-btn:hover:not(:disabled)),
-  :global(.aether-topbar .topbar-icon-btn[data-state="open"]) {
+  :global(.aether-topbar .nav-icon:hover:not(:disabled)),
+  :global(.aether-topbar .nav-icon[data-state="open"]) {
     background: var(--row-hover, rgba(255, 255, 255, 0.08));
     color: var(--color-text);
   }
 
-  :global(.aether-topbar .topbar-icon-btn:active:not(:disabled)) {
+  :global(.aether-topbar .nav-icon:active:not(:disabled)) {
     background: var(--row-pressed, rgba(255, 255, 255, 0.14));
   }
 
-  :global(.aether-topbar .topbar-icon-btn:disabled) {
+  :global(.aether-topbar .nav-icon:disabled) {
     opacity: 0.35;
   }
 
-  :global(.aether-topbar .topbar-icon-btn[data-pinned]) {
+  :global(.aether-topbar .nav-icon[data-pinned]) {
     color: #38bdf8;
   }
 
-  :global(.aether-topbar .topbar-dl-panel) {
+  :global(.aether-topbar .dl-panel) {
     width: 320px;
     max-width: calc(100vw - 24px);
   }
 
-  .topbar-dl-trigger {
+  .dl-trigger {
+    --dot-ring: 0 0 0 1.5px var(--color-surface, #1c1f26);
     position: relative;
     display: inline-grid;
     place-items: center;
   }
 
-  .topbar-dl-dot {
+  .dl-dot {
     position: absolute;
     top: -3px;
     right: -3px;
@@ -2456,62 +2502,62 @@
     height: 7px;
     border-radius: 50%;
     background: #38bdf8;
-    box-shadow: 0 0 0 1.5px var(--color-surface, #1c1f26);
+    box-shadow: var(--dot-ring);
     pointer-events: none;
   }
 
-  .topbar-dl-dot-active {
-    animation: topbar-dl-pulse 1.3s ease-in-out infinite;
+  .dl-active {
+    animation: dl-pulse 1.3s ease-in-out infinite;
   }
 
-  .topbar-dl-dot-done {
+  .dl-done {
     background: #38bdf8;
     box-shadow:
-      0 0 0 1.5px var(--color-surface, #1c1f26),
+      var(--dot-ring),
       0 0 6px rgba(56, 189, 248, 0.75);
   }
 
-  @keyframes topbar-dl-pulse {
+  @keyframes dl-pulse {
     0%,
     100% {
       transform: scale(1);
       box-shadow:
-        0 0 0 1.5px var(--color-surface, #1c1f26),
+        var(--dot-ring),
         0 0 0 0 rgba(56, 189, 248, 0.65);
     }
     50% {
       transform: scale(1.12);
       box-shadow:
-        0 0 0 1.5px var(--color-surface, #1c1f26),
+        var(--dot-ring),
         0 0 0 4px rgba(56, 189, 248, 0);
     }
   }
 
-  .topbar-address {
+  .page-address {
     flex: 1;
     min-width: 0;
     display: flex;
     align-items: center;
   }
 
-  .topbar-address :global(form) {
+  .page-address :global(form) {
     width: 100%;
     padding-bottom: 0 !important;
     margin: 0 !important;
   }
 
-  .topbar-address :global(.field) {
+  .page-address :global(.field) {
     margin: 0 !important;
   }
 
-  :global(.aether-topbar .topbar-floating-panel) {
+  :global(.aether-topbar .float-panel) {
     background: var(--color-float, #23262e) !important;
     backdrop-filter: none !important;
     border: 1px solid rgba(255, 255, 255, 0.1);
   }
 
   /* Row 3: Classic Bookmarks Bar */
-  .topbar-bookmarks-row {
+  .saved-bar {
     display: flex;
     align-items: center;
     gap: 4px;
@@ -2523,23 +2569,23 @@
     transition: box-shadow 140ms ease, background-color 140ms ease;
   }
 
-  .topbar-bookmarks-row[data-over="true"] {
+  .saved-bar[data-over="true"] {
     background: rgba(56, 189, 248, 0.1);
     box-shadow: inset 0 0 0 1.5px rgba(56, 189, 248, 0.5);
   }
 
-  .topbar-bookmarks-row::-webkit-scrollbar {
+  .saved-bar::-webkit-scrollbar {
     display: none;
   }
 
-  .topbar-bookmarks-empty {
+  .saved-empty {
     font-size: 11.5px;
     color: var(--color-muted);
     padding-inline: 6px;
     opacity: 0.7;
   }
 
-  .topbar-bookmark-item {
+  .saved-link {
     display: inline-flex;
     align-items: center;
     gap: 6px;
@@ -2554,27 +2600,31 @@
     font-size: 12px;
     cursor: default;
     transition: background-color 110ms ease, color 110ms ease;
+
+    &:hover {
+      background: var(--row-hover, rgba(255, 255, 255, 0.08));
+      color: var(--color-text);
+    }
+
+    &[data-active] {
+      background: var(--row-active, rgba(255, 255, 255, 0.11));
+      color: var(--color-text);
+    }
+
+    &[data-dragging] {
+      opacity: 0.35;
+    }
+
+    &[data-drop-before] {
+      box-shadow: inset 2px 0 0 #38bdf8;
+    }
   }
 
-  .topbar-bookmark-item:hover {
-    background: var(--row-hover, rgba(255, 255, 255, 0.08));
-    color: var(--color-text);
-  }
 
-  .topbar-bookmark-item[data-active] {
-    background: var(--row-active, rgba(255, 255, 255, 0.11));
-    color: var(--color-text);
-  }
 
-  .topbar-bookmark-item[data-dragging] {
-    opacity: 0.35;
-  }
 
-  .topbar-bookmark-item[data-drop-before] {
-    box-shadow: inset 2px 0 0 #38bdf8;
-  }
 
-  .topbar-bookmarks-row[data-drop-end]::after {
+  .saved-bar[data-drop-end]::after {
     content: "";
     flex: none;
     width: 2px;
@@ -2583,13 +2633,7 @@
     background: #38bdf8;
   }
 
-  .topbar-bookmark-label {
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-
-  .topbar-private-row {
+  .private-row {
     display: flex;
     align-items: center;
     gap: 10px;
@@ -2600,7 +2644,7 @@
     border: 1px solid rgba(139, 92, 246, 0.28);
   }
 
-  .topbar-private-badge {
+  .private-badge {
     display: inline-flex;
     align-items: center;
     gap: 5px;
@@ -2610,16 +2654,13 @@
     white-space: nowrap;
   }
 
-  .topbar-private-hint {
+  .private-hint {
     font-size: 11.5px;
     color: rgba(226, 232, 240, 0.72);
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
     min-width: 0;
   }
 
-  .topbar-private-actions {
+  .private-actions {
     display: flex;
     align-items: center;
     gap: 6px;
@@ -2627,7 +2668,7 @@
     flex: none;
   }
 
-  .topbar-private-btn {
+  .private-btn {
     display: inline-flex;
     align-items: center;
     gap: 5px;
@@ -2644,17 +2685,17 @@
     transition: background-color 110ms ease, border-color 110ms ease;
   }
 
-  .topbar-private-btn:hover {
+  .private-btn:hover {
     background: rgba(255, 255, 255, 0.16);
   }
 
-  .topbar-private-btn-danger {
+  .private-danger {
     border-color: rgba(248, 113, 113, 0.35);
     background: rgba(239, 68, 68, 0.18);
     color: #fecaca;
   }
 
-  .topbar-private-btn-danger:hover {
+  .private-danger:hover {
     background: rgba(239, 68, 68, 0.32);
     color: #fff;
   }
