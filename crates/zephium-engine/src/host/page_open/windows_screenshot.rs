@@ -32,6 +32,8 @@ use crate::host::{EventPermit, Sink};
 use crate::navigation_epoch::{NavigationActivity, NavigationEpoch, NavigationEpochTracker};
 use crate::platform::windows::CaptureVisibility;
 
+#[path = "windows_compact_context_menu.rs"]
+mod compact_menu;
 #[path = "windows_screenshot_region.rs"]
 mod region;
 
@@ -54,6 +56,27 @@ enum CaptureArea {
     FullPage,
     Region,
 }
+
+const CAPTURE_MENU_OPTIONS: [(&str, CaptureArea, SinkKind); 6] = [
+    (
+        "Alan seç ve panoya kopyala",
+        CaptureArea::Region,
+        SinkKind::Copy,
+    ),
+    ("Alan seç ve kaydet", CaptureArea::Region, SinkKind::Save),
+    (
+        "Görünen alanı panoya kopyala",
+        CaptureArea::Visible,
+        SinkKind::Copy,
+    ),
+    ("Görünen alanı kaydet", CaptureArea::Visible, SinkKind::Save),
+    (
+        "Tam sayfayı panoya kopyala",
+        CaptureArea::FullPage,
+        SinkKind::Copy,
+    ),
+    ("Tam sayfayı kaydet", CaptureArea::FullPage, SinkKind::Save),
+];
 
 struct MenuUse {
     opened: Instant,
@@ -492,7 +515,7 @@ pub(super) fn inject_custom_items(
     visibility: &Rc<CaptureVisibility>,
     controller: &ICoreWebView2Controller,
     args: &ICoreWebView2ContextMenuRequestedEventArgs,
-) {
+) -> bool {
     let (Some(token), Some(committed), Some(activity), Some(owner), Some(visibility_stamp)) = (
         permit.active_token(),
         navigation.current_committed(),
@@ -500,7 +523,7 @@ pub(super) fn inject_custom_items(
         root_window(controller),
         visibility.stamp(),
     ) else {
-        return;
+        return false;
     };
     let doc = MenuDocument {
         source: source.clone(),
@@ -518,22 +541,22 @@ pub(super) fn inject_custom_items(
         use_once: Rc::new(MenuUse::new()),
     };
     if !doc.same_live_document() {
-        return;
+        return false;
     }
     let Ok(core) = (unsafe { controller.CoreWebView2() }) else {
-        return;
+        return false;
     };
     let Ok(core2) = core.cast::<ICoreWebView2_2>() else {
-        return;
+        return false;
     };
     let Ok(env) = (unsafe { core2.Environment() }) else {
-        return;
+        return false;
     };
     let Ok(env) = env.cast::<ICoreWebView2Environment9>() else {
-        return;
+        return false;
     };
     let Ok(items) = (unsafe { args.MenuItems() }) else {
-        return;
+        return false;
     };
 
     let mut next = 0;
@@ -598,32 +621,12 @@ pub(super) fn inject_custom_items(
             COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_SUBMENU,
         )
     }) else {
-        return;
+        return false;
     };
     let Ok(children) = (unsafe { shot.Children() }) else {
-        return;
+        return false;
     };
-    let options = [
-        (
-            "Alan seç ve panoya kopyala",
-            CaptureArea::Region,
-            SinkKind::Copy,
-        ),
-        ("Alan seç ve kaydet", CaptureArea::Region, SinkKind::Save),
-        (
-            "Görünen alanı panoya kopyala",
-            CaptureArea::Visible,
-            SinkKind::Copy,
-        ),
-        ("Görünen alanı kaydet", CaptureArea::Visible, SinkKind::Save),
-        (
-            "Tam sayfayı panoya kopyala",
-            CaptureArea::FullPage,
-            SinkKind::Copy,
-        ),
-        ("Tam sayfayı kaydet", CaptureArea::FullPage, SinkKind::Save),
-    ];
-    for (index, (label, area, sink)) in (0u32..).zip(options) {
+    for (index, (label, area, sink)) in (0u32..).zip(CAPTURE_MENU_OPTIONS) {
         let Ok(item) = (unsafe {
             env.CreateContextMenuItem(
                 &HSTRING::from(label),
@@ -631,7 +634,7 @@ pub(super) fn inject_custom_items(
                 COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_COMMAND,
             )
         }) else {
-            return;
+            return false;
         };
         let target = doc.clone();
         let mut token = 0;
@@ -644,10 +647,11 @@ pub(super) fn inject_custom_items(
         if unsafe { item.add_CustomItemSelected(&handler, &mut token) }.is_err()
             || unsafe { children.InsertValueAtIndex(index, &item) }.is_err()
         {
-            return;
+            return false;
         }
     }
-    let _ = unsafe { items.InsertValueAtIndex(next, &shot) };
+    unsafe { items.InsertValueAtIndex(next, &shot) }.is_ok()
+        && compact_menu::open(&doc, args, &shot)
 }
 
 #[cfg(test)]

@@ -355,13 +355,27 @@ pub(super) fn filter_windows_context_menu(
     controller: &webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Controller,
     args:&webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2ContextMenuRequestedEventArgs,
 ) -> bool {
-    use windows::{core::PWSTR, Win32::System::Com::CoTaskMemFree};
     let Some(activity) = navigation.activity_snapshot() else {
         return false;
     };
-    if !windows_context_foreground(permit, presented, controller) {
+    if !windows_context_foreground(permit, presented, controller)
+        || !retain_allowed_windows_menu_items(args)
+    {
         return false;
     }
+    let ok = navigation.matches_activity(activity)
+        && windows_context_foreground(permit, presented, controller);
+    // Wry initially marks the event handled. Keep it that way when the
+    // browser-owned compact popup takes the native WebView2 deferral.
+    ok && !windows_screenshot::inject_custom_items(
+        source, permit, sink, navigation, presented, capture_visibility, controller, args,
+    )
+}
+#[cfg(target_os = "windows")]
+fn retain_allowed_windows_menu_items(
+    args: &webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2ContextMenuRequestedEventArgs,
+) -> bool {
+    use windows::{core::PWSTR, Win32::System::Com::CoTaskMemFree};
     let Ok(items) = (unsafe { args.MenuItems() }) else {
         return false;
     };
@@ -394,15 +408,9 @@ pub(super) fn filter_windows_context_menu(
             return false;
         }
     }
-    let ok = navigation.matches_activity(activity)
-        && windows_context_foreground(permit, presented, controller);
-    if ok {
-        windows_screenshot::inject_custom_items(
-            source, permit, sink, navigation, presented, capture_visibility, controller, args,
-        );
-    }
-    ok
+    true
 }
+
 #[cfg(any(target_os = "windows", test))]
 pub(super) fn windows_menu_item_allowed(name: &str) -> bool {
     matches!(
