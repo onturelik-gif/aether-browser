@@ -1,4 +1,4 @@
-<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'"><style>html,body{margin:0;background:transparent;overflow:hidden}</style><script>document.addEventListener("DOMContentLoaded",function(){var NS="http://www.w3.org/2000/svg";var menu;function hideMenu(){if(menu)menu.remove()}function send(n){window.ipc.postMessage(n)}
+<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'"><style>html,body{margin:0;background:transparent;overflow:hidden}</style><script>document.addEventListener("DOMContentLoaded",function(){var NS="http://www.w3.org/2000/svg";var menu;function hideMenu(){if(menu)menu.remove()}function send(n){if(window.ipc) window.ipc.postMessage(n)}
   function mkSvg(specs){
     var NS="http://www.w3.org/2000/svg";
     var s=document.createElementNS(NS,"svg");
@@ -22,7 +22,7 @@
   function mkIconBtn(specs,title,onClick){
     var b=document.createElement("button");
     b.type="button";
-    b.title=title;
+    b.title=title;b.setAttribute("aria-label",title);
     b.appendChild(mkSvg(specs));
     b.style.cssText="flex:1;height:34px;border:0;border-radius:8px;background:transparent;color:rgb(228,228,231);display:grid;place-items:center;cursor:pointer;padding:0;transition:background-color 100ms ease;";
     b.addEventListener("mouseenter",function(){b.style.background="rgba(255,255,255,0.1)";});
@@ -60,4 +60,4 @@
     sep.style.cssText="height:1px;margin:2px 4px;background:rgba(255,255,255,0.1);";
     m.appendChild(sep);
     m.appendChild(mkRowBtn("İncele",function(){send("4");}));
-m.style.left="0";m.style.top="0";document.body.appendChild(m);menu=m;window.addEventListener("blur",hideMenu);document.addEventListener("keydown",function(e){if(e.key==="Escape"){hideMenu();send("cancel")}});});</script>
+m.style.left="56px";m.style.top="56px";document.body.appendChild(m);menu=m;document.addEventListener("keydown",function(e){if(e.key==="Escape"){hideMenu();send("cancel")}});});</script>

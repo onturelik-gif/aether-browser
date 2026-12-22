@@ -88,7 +88,7 @@ use windows::Win32::Foundation::{HWND, POINT};
 use windows::Win32::Graphics::DirectComposition::*;
 use windows_core::{HSTRING, IUnknown, Interface};
 
-pub(super) struct Surface {
+pub(in super::super) struct Surface {
     owned: Rc<Cell<bool>>,
     controller: ICoreWebView2Controller,
     composition: ICoreWebView2CompositionController,
@@ -104,7 +104,7 @@ impl Drop for Surface {
     }
 }
 impl Surface {
-    pub(super) fn start(
+    pub(in super::super) fn start(
         hwnd: HWND, bounds: RECT, source: &ICoreWebView2Controller, live: Rc<Cell<bool>>,
         ready: impl FnOnce(Option<Self>) + 'static,
     ) -> windows_core::Result<()> {
@@ -185,7 +185,10 @@ impl Surface {
         Ok(surface)
     }
 
-    pub(super) fn load(&self, done: impl FnOnce(bool) + 'static) -> windows_core::Result<()> {
+    pub(in super::super) fn load(&self, done: impl FnOnce(bool) + 'static) -> windows_core::Result<()> {
+        self.load_static(include_str!("windows_original_capture_picker.html"),done)
+    }
+    pub(in super::super) fn load_static(&self, html:&'static str, done:impl FnOnce(bool)+'static)->windows_core::Result<()> {
         let mut done = Some(done);
         let cb = NavigationCompletedEventHandler::create(Box::new(move |_, args| {
             if let Some(done) = done.take() {
@@ -198,11 +201,11 @@ impl Surface {
         let mut token = 0;
         unsafe {
             self.core.add_NavigationCompleted(&cb, &mut token)?;
-            self.core.NavigateToString(&HSTRING::from(include_str!("windows_original_capture_picker.html")))
+            self.core.NavigateToString(&HSTRING::from(html))
         }
     }
 
-    pub(super) fn render(&self, script: &str, done: impl FnOnce(Option<String>) + 'static) -> windows_core::Result<()> {
+    pub(in super::super) fn render(&self, script: &str, done: impl FnOnce(Option<String>) + 'static) -> windows_core::Result<()> {
         let mut done = Some(done);
         let cb = ExecuteScriptCompletedHandler::create(Box::new(move |hr, value| {
             if let Some(done) = done.take() { done(hr.ok().map(|()| value)); }
@@ -212,7 +215,7 @@ impl Surface {
         unsafe { self.core.ExecuteScript(&HSTRING::from(script), &cb) }
     }
 
-    pub(super) fn hover(&self, p: Option<Point>) {
+    pub(in super::super) fn hover(&self, p: Option<Point>) {
         let event = if p.is_some() { COREWEBVIEW2_MOUSE_EVENT_KIND_MOVE } else { COREWEBVIEW2_MOUSE_EVENT_KIND_LEAVE };
         let _ = unsafe { self.composition.SendMouseInput(event, COREWEBVIEW2_MOUSE_EVENT_VIRTUAL_KEYS_NONE, 0,
             POINT { x: p.unwrap_or((0,0)).0, y: p.unwrap_or((0,0)).1 }) };

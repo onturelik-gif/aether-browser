@@ -4,7 +4,7 @@ use super::{MenuDocument, PickerArea, PickerChoice, PickerMetrics, SinkKind};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 #[path = "windows_picker_composition.rs"]
-mod picker_composition;
+pub(super) mod picker_composition;
 use picker_composition::{Frame, Surface};
 use std::collections::HashMap;
 use std::sync::OnceLock;
@@ -136,6 +136,7 @@ struct Interactive {
     dragging: bool,
     settling: bool,
     pending: bool,
+    scroll_ack: Option<Instant>,
     wheel: (f64, f64),
     hover: Option<PickerButton>,
     pressed: Option<PickerButton>,
@@ -1361,6 +1362,20 @@ fn clear_pending(window: HWND, started: Instant) {
 }
 
 fn request_scroll(window: HWND) {
+    // Input acknowledgement can precede the compositor's scroll update.
+    // Let a frame settle before querying the new document coordinates.
+    let settled = PICKERS.with(|all| {
+        let mut all = all.borrow_mut();
+        let picker = all.get_mut(&key(window))?;
+        let ui = picker.interactive.as_mut()?;
+        if ui.scroll_ack?.elapsed() < Duration::from_millis(32) { return None; }
+        ui.scroll_ack = None;
+        Some(picker.started)
+    });
+    if let Some(started) = settled {
+        refresh_metrics(window, started);
+        return;
+    }
     let request = PICKERS.with(|all| {
         let mut all = all.borrow_mut();
         let picker = all.get_mut(&key(window))?;
@@ -1389,7 +1404,12 @@ fn request_scroll(window: HWND) {
         window,
         pointer,
         delta,
-        Box::new(move || refresh_metrics(window, started)),
+        Box::new(move || PICKERS.with(|all| {
+            if let Some(ui) = all.borrow_mut().get_mut(&key(window))
+                .filter(|p| p.started == started).and_then(|p| p.interactive.as_mut()) {
+                ui.scroll_ack = Some(Instant::now());
+            }
+        })),
     ) {
         clear_pending(window, started);
     }
@@ -2476,4 +2496,11 @@ pub(super) fn fixture_picker(target: &str) -> Option<(HWND, (i32, i32))> {
             "cancel"=>PickerButton::Cancel, _=>return None };
         Some((HWND(*hwnd as *mut _),f.center(target)?))
     })
+}
+
+#[cfg(test)]
+pub(super) fn fixture_scroll_ready(window: HWND, y: f64) -> bool {
+    PICKERS.with(|all| all.borrow().get(&key(window))
+        .and_then(|p| p.interactive.as_ref())
+        .is_some_and(|ui| !ui.pending && ui.metrics.is_some_and(|m| (m.y-y).abs()<0.5)))
 }

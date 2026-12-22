@@ -140,14 +140,23 @@ fn capture_size_allowed(width: u32, height: u32) -> bool {
         && u64::from(width) * u64::from(height) <= MAX_PIXELS
 }
 
+fn full_size_allowed(width: u32, height: u32) -> bool {
+    (1..=16_384).contains(&width) && (1..=65_535).contains(&height)
+        && u64::from(width) * u64::from(height) <= 96_000_000
+}
+
 fn png_is_bounded(bytes: &[u8]) -> bool {
+    checked_png(bytes, false)
+}
+
+fn checked_png(bytes: &[u8], full: bool) -> bool {
     if bytes.len() < 29 || bytes.len() > MAX_PNG || &bytes[..16] != b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR"
     {
         return false;
     }
     let width = u32::from_be_bytes(bytes[16..20].try_into().expect("checked PNG header"));
     let height = u32::from_be_bytes(bytes[20..24].try_into().expect("checked PNG header"));
-    capture_size_allowed(width, height)
+    if full { full_size_allowed(width, height) } else { capture_size_allowed(width, height) }
 }
 
 fn viewport_bounds(controller: &ICoreWebView2Controller) -> Option<RECT> {
@@ -243,26 +252,33 @@ impl CaptureRequest {
     }
 }
 
-fn approved_full_page_params(metrics: &str) -> Option<serde_json::Value> {
+fn approved_full_page_params(metrics: &str, viewport_px: f64) -> Option<serde_json::Value> {
     if metrics.len() > 16_384 {
         return None;
     }
     let reply = serde_json::from_str::<serde_json::Value>(metrics).ok()?;
     let area = reply.get("cssContentSize")?;
-    // Compositor metrics supply dimensions, never the destination or command.
     let width = area.get("width")?.as_f64()?.ceil();
     let height = area.get("height")?.as_f64()?.ceil();
-    if area.get("x")?.as_f64()? != 0.0
-        || area.get("y")?.as_f64()? != 0.0
-        || !(1.0..=f64::from(MAX_EDGE)).contains(&width)
-        || !(1.0..=f64::from(MAX_EDGE)).contains(&height)
-        || !capture_size_allowed(width as u32, height as u32)
+    let x = area.get("x")?.as_f64()?;
+    let y = area.get("y")?.as_f64()?;
+    if !(1.0..=1_000_000.0).contains(&width)
+        || !(1.0..=1_000_000.0).contains(&height)
+        || x.abs() > width || y.abs() > height
     {
+        return None;
+    }
+    // Keep the browser's native resolution. Only full-page saves may exceed
+    // the region decoder limits. Never allocate a decoded full-page bitmap.
+    let density = reply.pointer("/cssVisualViewport/clientWidth")
+        .and_then(|v| v.as_f64()).filter(|v| *v > 0.0)
+        .map_or(1.0, |v| (viewport_px / v).clamp(0.25, 8.0));
+    if !full_size_allowed((width * density).ceil() as u32, (height * density).ceil() as u32) {
         return None;
     }
     Some(serde_json::json!({
         "format": "png", "fromSurface": true, "captureBeyondViewport": true,
-        "clip": {"x": 0, "y": 0, "width": width, "height": height, "scale": 1}
+        "clip": {"x": x, "y": y, "width": width, "height": height, "scale": 1}
     }))
 }
 
@@ -343,28 +359,42 @@ fn capture(
     destination: SinkKind,
     request: CaptureRequest,
 ) {
+    capture_checked(core, doc, began, destination, request, false);
+}
+fn capture_viewport_png(core: &ICoreWebView2, done: impl FnOnce(Vec<u8>) + 'static) {
+    use webview2_com::Microsoft::Web::WebView2::Win32::COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_PNG;
+    use windows::Win32::System::Com::{STREAM_SEEK_SET, STREAM_SEEK_END};
+    let Some(stream) = (unsafe { windows::Win32::UI::Shell::SHCreateMemStream(None) }) else { return };
+    let mut pending = Some((done, stream.clone()));
+    let handler = webview2_com::CapturePreviewCompletedHandler::create(Box::new(move |result| {
+        let Some((done, stream)) = pending.take() else { return Ok(()) };
+        if result.is_err() { return Ok(()); }
+        let mut size = 0u64;
+        unsafe { stream.Seek(0, STREAM_SEEK_END, Some(&mut size))? };
+        if size == 0 || size > MAX_PNG as u64 { return Ok(()); }
+        let mut bytes = vec![0u8; size as usize];
+        let mut read = 0;
+        unsafe {
+            stream.Seek(0, STREAM_SEEK_SET, None)?;
+            stream.Read(bytes.as_mut_ptr().cast(), size as u32, Some(&mut read)).ok()?;
+        }
+        if read == size as u32 { done(bytes); }
+        Ok(())
+    }));
+    let _ = unsafe { core.CapturePreview(COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_PNG, &stream, &handler) };
+}
+
+fn capture_checked(core: &ICoreWebView2, doc: MenuDocument, began: Instant, destination: SinkKind, request: CaptureRequest, full: bool) {
     if !doc.still_capturing(began) || !request.same_view(&doc) {
         return;
     }
     let params = request.command.to_string();
-    let done = webview2_com::CallDevToolsProtocolMethodCompletedHandler::create(Box::new(
-        move |hr, reply| {
-            if hr.is_err()
-                || !doc.still_capturing(began)
-                || !request.same_view(&doc)
-                || reply.len() > MAX_CAPTURE_REPLY
-            {
-                return Ok(());
-            }
-            let Ok(reply) = serde_json::from_str::<serde_json::Value>(&reply) else {
-                return Ok(());
-            };
-            let Some(encoded) = reply.get("data").and_then(|v| v.as_str()) else {
-                return Ok(());
-            };
-            let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(encoded) else {
-                return Ok(());
-            };
+    let local = request.region.is_some();
+    #[cfg(test)] eprintln!("local={local} {params}");
+    let deliver = move |bytes: Vec<u8>| -> windows_core::Result<()> {
+        if !doc.still_capturing(began) || !request.same_view(&doc) {
+            return Ok(());
+        }
             let bytes = match request.region {
                 Some(region) => match crop_png(&bytes, region) {
                     Some(cropped) => cropped,
@@ -372,7 +402,7 @@ fn capture(
                 },
                 None => bytes,
             };
-            if png_is_bounded(&bytes) && doc.still_capturing(began) && request.same_view(&doc) {
+            if checked_png(&bytes, full) && doc.still_capturing(began) && request.same_view(&doc) {
                 // Never enter the renderer with captured pixels. No save on copy
                 // failure, and no fallback action on failed or stale admission.
                 let authorized = || doc.still_capturing(began) && request.same_view(&doc);
@@ -389,7 +419,29 @@ fn capture(
                     region::show_capture_notice(&doc, copied);
                 }
             }
-            Ok(())
+        Ok(())
+    };
+    if local {
+        capture_viewport_png(core, move |bytes| {
+            let _ = deliver(bytes);
+        });
+        return;
+    }
+    let done = webview2_com::CallDevToolsProtocolMethodCompletedHandler::create(Box::new(
+        move |hr, reply| {
+            if hr.is_err() || reply.len() > MAX_CAPTURE_REPLY {
+                return Ok(());
+            }
+            let Ok(reply) = serde_json::from_str::<serde_json::Value>(&reply) else {
+                return Ok(());
+            };
+            let Some(encoded) = reply.get("data").and_then(|v| v.as_str()) else {
+                return Ok(());
+            };
+            let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(encoded) else {
+                return Ok(());
+            };
+            deliver(bytes)
         },
     ));
     let _ = unsafe {
@@ -598,6 +650,30 @@ fn approved_picker_params(metrics: PickerMetrics, area: PickerArea) -> Option<se
     }))
 }
 
+// Avoid a compositor resize for an on-screen selection. Capture the same
+// frame as Visible and crop its native pixels without changing page layout.
+fn viewport_crop(metrics: PickerMetrics, area: PickerArea, bounds: RECT) -> Option<region::Region> {
+    let left = area.left - metrics.x;
+    let top = area.top - metrics.y;
+    let right = left + area.width;
+    let bottom = top + area.height;
+    if left < 0.0 || top < 0.0 || right > metrics.width || bottom > metrics.height {
+        return None;
+    }
+    let width = u32::try_from(bounds.right.checked_sub(bounds.left)?).ok()?;
+    let height = u32::try_from(bounds.bottom.checked_sub(bounds.top)?).ok()?;
+    let x = |v: f64| v * f64::from(width) / metrics.width;
+    let y = |v: f64| v * f64::from(height) / metrics.height;
+    Some(region::Region {
+        left: x(left).floor() as u32,
+        top: y(top).floor() as u32,
+        right: (x(right).ceil() as u32).min(width),
+        bottom: (y(bottom).ceil() as u32).min(height),
+        viewport_width: width,
+        viewport_height: height,
+    })
+}
+
 fn start_interactive_picker(doc: MenuDocument) {
     if !doc.use_once.claim(Instant::now(), doc.same_live_document()) {
         return;
@@ -641,23 +717,19 @@ fn resolve_picker(doc: MenuDocument, choice: PickerChoice) {
                 && doc.still_capturing(began)
                 && viewport_bounds(&doc.controller) == Some(bounds)
             {
-                let params = match region {
-                    Some(area) => parse_picker_metrics(&value)
-                        .and_then(|metrics| approved_picker_params(metrics, area)),
-                    None => approved_full_page_params(&value),
+                let request = match region {
+                    Some(area) => parse_picker_metrics(&value).and_then(|metrics| {
+                        let command = approved_picker_params(metrics, area)?;
+                        Some(match viewport_crop(metrics, area, bounds) {
+                            Some(crop) => CaptureRequest::viewport(bounds, Some(crop)),
+                            None => CaptureRequest { command, bounds: Some(bounds), region: None },
+                        })
+                    }),
+                    None => approved_full_page_params(&value, f64::from(bounds.right - bounds.left))
+                        .map(|command| CaptureRequest { command, bounds: Some(bounds), region: None }),
                 };
-                if let Some(command) = params {
-                    capture(
-                        &reply_core,
-                        doc.clone(),
-                        began,
-                        destination,
-                        CaptureRequest {
-                            command,
-                            bounds: Some(bounds),
-                            region: None,
-                        },
-                    );
+                if let Some(request) = request {
+                    capture_checked(&reply_core, doc.clone(), began, destination, request, region.is_none());
                 }
             }
             Ok(())
@@ -890,7 +962,7 @@ mod tests {
             let view=wry::WebViewBuilder::new_with_web_context(&mut context).with_incognito(true)
                 .with_focused(false)
                 .with_bounds(wry::Rect {position:wry::dpi::PhysicalPosition::new(0,0).into(),size:wry::dpi::PhysicalSize::new(720,450).into()})
-                .with_html("<!doctype html><meta charset=utf-8><style>html,body{margin:0}body{height:1000px;background:#35a4bc}h1{margin:0;padding:35px;color:#231755;background:#ffcf27}</style><h1>Aether — Geçici Sağ Tık Testi</h1><p>Known repeatable pixels only.</p><button style='margin:10px 34px;padding:12px 22px' onclick='if(event.isTrusted)document.body.dataset.started=1'>TESTİ BAŞLAT</button>")
+                .with_html("<!doctype html><meta charset=utf-8><style>html,body{margin:0}body{height:12000px;background:linear-gradient(#35a4bc 99%,#ff00ff 99%)}h1{margin:0;padding:35px;color:#231755;background:#ffcf27}</style><h1>Aether — Geçici Sağ Tık Testi</h1><p>Known repeatable pixels only.</p><button style='margin:10px 34px;padding:12px 22px' onclick='if(event.isTrusted)document.body.dataset.started=1'>TESTİ BAŞLAT</button>")
                 .with_navigation_event_handler(move |e| { if e.phase==wry::NavigationEventPhase::Finished { got.set(true); } })
                 .with_default_context_menus(true)
                 .with_native_context_menu_handler(move |controller,args| {
@@ -956,11 +1028,23 @@ mod tests {
             struct Clear;
             impl Drop for Clear { fn drop(&mut self) { PICKER_FIXTURE_SINK.with(|s| s.borrow_mut().take()); } }
             let _clear=Clear;
+            let read_page = |script: &str| {
+                let result = Rc::new(RefCell::new(None));
+                let response = result.clone();
+                let cb = webview2_com::ExecuteScriptCompletedHandler::create(Box::new(move |hr, v| {
+                    hr?;
+                    response.replace(Some(v));
+                    Ok(())
+                }));
+                unsafe { view.webview().ExecuteScript(&HSTRING::from(script), &cb) }.unwrap();
+                until("read page viewport", || result.borrow().is_some());
+                result.take().unwrap()
+            };
             for (n,button) in ["visible","full","save","copy","cancel"].into_iter().enumerate() {
                 let mut doc=document.clone();
                 doc.use_once=Rc::new(MenuUse::new());
                 doc.picker=Rc::new(Cell::new(PickerPhase::Virgin));
-                if n==0 {
+                if n<=1 {
                     *doc_slot.borrow_mut()=Some(doc.clone());
                     for kind in ["mousePressed","mouseReleased"] {
                         let sent=Rc::new(Cell::new(false));let ack=sent.clone();
@@ -970,15 +1054,16 @@ mod tests {
                         until("owned source context request",||sent.get());
                     }
                     until("actual compact menu Camera click",||compact_menu::fixture_camera(host.0));
-                    eprintln!("CAMERA selection sent through actual menu WebView to native context deferral");
+                    eprintln!("CAMERA selected through native mouse input and command deferral");
                 } else { start_interactive_picker(doc.clone()); }
                 until("trusted picker opens and projects geometry",||region::fixture_picker("full").is_some_and(|(w,_)| unsafe{GetForegroundWindow()}==w));
                 let (window,_)=region::fixture_picker("full").unwrap();
                 if n==3 {
+                    let mut wheel_sent=false;
                     let mut y=0.0;
                     let until_at=Instant::now()+Duration::from_secs(3);
                     while y<=0.0 && Instant::now()<until_at {
-                        event(window,WM_MOUSEWHEEL,(300,220),(((-120_i16) as u16 as u32)<<16) as usize);
+                        if !wheel_sent { wheel_sent=true; event(window,WM_MOUSEWHEEL,(300,220),(((-120_i16) as u16 as u32)<<16) as usize); }
                         let changed=Rc::new(Cell::new(None));let got=changed.clone();
                         let cb=webview2_com::ExecuteScriptCompletedHandler::create(Box::new(move |hr,v| {
                             got.set(Some(if hr.is_ok(){v.parse::<f64>().unwrap_or_default()}else{0.0}));
@@ -988,6 +1073,7 @@ mod tests {
                         until("owned wheel document readback",||changed.get().is_some());
                         y=changed.get().unwrap_or_default();
                     }
+                    until("picker scroll metrics settled",||region::fixture_scroll_ready(window,y));
                     assert!(y>0.0,"native wheel did not scroll owned source");
                     eprintln!("Actual synthetic source scrollY={y}");
                 }
@@ -1010,20 +1096,28 @@ mod tests {
                     event(window,WM_KEYDOWN,(0,0),27);
                     until("Esc closes without output",||doc.picker.get()==PickerPhase::Closed || region::fixture_picker("full").is_none());
                 } else {
+                    if n >= 2 {
+                        read_page("window.sizes=[[innerWidth,innerHeight]];window.resizeCount=0;window.beforeY=scrollY;window.onresize=()=>{window.sizes.push([innerWidth,innerHeight]);window.resizeCount++}");
+                    }
                     let (_,point)=region::fixture_picker(button).unwrap();
                     event(window,WM_LBUTTONDOWN,point,1);event(window,WM_LBUTTONUP,point,0);
                     until(button,||output.borrow().len()==n+1);
+                    if n >= 2 {
+                        eprintln!("viewport {}",read_page("window.sizes"));
+                        assert_eq!(read_page("[window.resizeCount,scrollY===window.beforeY]"), "[0,true]");
+                        eprintln!("{button}: no resize and no scroll movement");
+                    }
                     let outputs=output.borrow();
                     let (copy,len,bytes)=&outputs[n];
                     assert_eq!(*copy,button=="copy");
-                    assert!(png_is_bounded(bytes));
+                    assert!(checked_png(bytes,n==1));
                     let mut png=png::Decoder::new(std::io::Cursor::new(bytes)).read_info().unwrap();
                     let mut pixels=vec![0;png.output_buffer_size().unwrap()];
                     let info=png.next_frame(&mut pixels).unwrap();
                     if n<2 {
                         assert!(info.width>=700);
                         assert!(info.height>=400);
-                        if n==1 {assert!(info.height>=1000);}
+                        if n==1 {assert_eq!(info.height,12000);assert!(pixels[..info.buffer_size()].chunks_exact(info.buffer_size() / (info.width * info.height) as usize).any(|p|p[0]>240 && p[1]<10 && p[2]>240));}
                     } else {
                         assert!((200..=350).contains(&info.width));
                         assert!((100..=220).contains(&info.height));
@@ -1067,13 +1161,20 @@ mod tests {
     #[test]
     fn native_screenshot_page_metrics_are_bounded_display_geometry() {
         let command = approved_full_page_params(
-            r#"{"cssContentSize":{"x":0,"y":0,"width":900,"height":2400}}"#,
+            r#"{"cssContentSize":{"x":0,"y":0,"width":900,"height":2400}}"#, 900.0,
         )
         .unwrap();
         assert_eq!(command["clip"]["height"], 2400.0);
         assert_eq!(command["captureBeyondViewport"], true);
         assert!(!capture_size_allowed(8192, 8192));
-        assert!(approved_full_page_params("{}").is_none());
+        let tall = approved_full_page_params(
+            r#"{"cssContentSize":{"x":0,"y":0,"width":1440,"height":30000},"cssVisualViewport":{"clientWidth":1440}}"#, 1800.0
+        ).unwrap();
+        assert_eq!(tall["clip"]["height"], 30000.0);
+        let scale = tall["clip"]["scale"].as_f64().unwrap();
+        assert_eq!(scale, 1.0);
+        assert!(!full_size_allowed(2160, 45000));
+        assert!(approved_full_page_params("{}", 900.0).is_none());
     }
 
     #[test]
@@ -1088,6 +1189,14 @@ mod tests {
             width: 700.0,
             height: 1800.0,
         };
+        let bounds = RECT { left: 20, top: 50, right: 1820, bottom: 1100 };
+        assert!(viewport_crop(viewport, area, bounds).is_none());
+        let local = PickerArea { top: 1000.0, height: 200.0, ..area };
+        let crop = viewport_crop(viewport, local, bounds).unwrap();
+        assert_eq!((crop.left, crop.top, crop.right, crop.bottom), (150,150,1200,450));
+        let request = CaptureRequest::viewport(bounds, Some(crop));
+        assert!(request.command.get("clip").is_none());
+        assert!(request.command.get("captureBeyondViewport").is_none());
         let command = approved_picker_params(viewport, area).unwrap();
         assert_eq!(command["captureBeyondViewport"], true);
         assert_eq!(command["clip"]["x"], 100.0);
