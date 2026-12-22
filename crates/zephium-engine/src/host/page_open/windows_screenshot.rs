@@ -3,28 +3,28 @@ use std::cell::Cell;
 use std::io::Write;
 use std::rc::Rc;
 use std::sync::{
-    atomic::{AtomicBool, Ordering},
     Arc,
+    atomic::{AtomicBool, Ordering},
 };
 use std::time::{Duration, Instant};
 
 use base64::Engine as _;
 use webview2_com::Microsoft::Web::WebView2::Win32::{
-    ICoreWebView2, ICoreWebView2ContextMenuItem, ICoreWebView2ContextMenuRequestedEventArgs,
-    ICoreWebView2Controller, ICoreWebView2Environment9, ICoreWebView2_2,
-    COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_COMMAND, COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_SUBMENU,
+    COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_COMMAND, ICoreWebView2, ICoreWebView2_2,
+    ICoreWebView2ContextMenuItem, ICoreWebView2ContextMenuRequestedEventArgs,
+    ICoreWebView2Controller, ICoreWebView2Environment9,
 };
-use windows::core::{w, Interface, HSTRING, PWSTR};
 use windows::Win32::Foundation::{GlobalFree, HANDLE, HGLOBAL, HWND, RECT};
 use windows::Win32::System::Com::CoTaskMemFree;
 use windows::Win32::System::DataExchange::{
     CloseClipboard, EmptyClipboard, OpenClipboard, RegisterClipboardFormatW, SetClipboardData,
 };
-use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
-use windows::Win32::UI::Shell::{FOLDERID_Downloads, SHGetKnownFolderPath, KF_FLAG_DEFAULT};
+use windows::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock};
+use windows::Win32::UI::Shell::{FOLDERID_Downloads, KF_FLAG_DEFAULT, SHGetKnownFolderPath};
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetAncestor, GetForegroundWindow, IsIconic, IsWindowVisible, GA_ROOT,
+    GA_ROOT, GetAncestor, GetForegroundWindow, IsIconic, IsWindowVisible,
 };
+use windows::core::{HSTRING, Interface, PWSTR, w};
 use zephium_core::ids::ItemId;
 use zephium_core::ports::engine::EngineEvent;
 
@@ -49,34 +49,6 @@ enum SinkKind {
     Copy,
     Save,
 }
-
-#[derive(Clone, Copy)]
-enum CaptureArea {
-    Visible,
-    FullPage,
-    Region,
-}
-
-const CAPTURE_MENU_OPTIONS: [(&str, CaptureArea, SinkKind); 6] = [
-    (
-        "Alan seç ve panoya kopyala",
-        CaptureArea::Region,
-        SinkKind::Copy,
-    ),
-    ("Alan seç ve kaydet", CaptureArea::Region, SinkKind::Save),
-    (
-        "Görünen alanı panoya kopyala",
-        CaptureArea::Visible,
-        SinkKind::Copy,
-    ),
-    ("Görünen alanı kaydet", CaptureArea::Visible, SinkKind::Save),
-    (
-        "Tam sayfayı panoya kopyala",
-        CaptureArea::FullPage,
-        SinkKind::Copy,
-    ),
-    ("Tam sayfayı kaydet", CaptureArea::FullPage, SinkKind::Save),
-];
 
 struct MenuUse {
     opened: Instant,
@@ -113,6 +85,7 @@ struct MenuDocument {
     controller: ICoreWebView2Controller,
     owner: HWND,
     use_once: Rc<MenuUse>,
+    picker: Rc<Cell<PickerPhase>>,
 }
 
 fn root_window(controller: &ICoreWebView2Controller) -> Option<HWND> {
@@ -301,7 +274,7 @@ impl Drop for ClipboardGuard {
 struct ClipboardMemory(HGLOBAL);
 impl Drop for ClipboardMemory {
     fn drop(&mut self) {
-        if !self.0 .0.is_null() {
+        if !self.0.0.is_null() {
             let _ = unsafe { GlobalFree(Some(self.0)) };
         }
     }
@@ -326,7 +299,7 @@ fn copy_png(owner: HWND, bytes: &[u8], authorized: impl Fn() -> bool) -> Option<
         return None;
     }
     unsafe { EmptyClipboard() }.ok()?;
-    unsafe { SetClipboardData(format, Some(HANDLE(mem.0 .0))) }.ok()?;
+    unsafe { SetClipboardData(format, Some(HANDLE(mem.0.0))) }.ok()?;
     mem.0 = HGLOBAL::default(); // Clipboard owns this movable block now.
     Some(())
 }
@@ -397,13 +370,13 @@ fn capture(
                 // Never enter the renderer with captured pixels. No save on copy
                 // failure, and no fallback action on failed or stale admission.
                 let authorized = || doc.still_capturing(began) && request.same_view(&doc);
-                match destination {
-                    SinkKind::Copy => {
-                        let _ = copy_png(doc.owner, &bytes, authorized);
-                    }
-                    SinkKind::Save => {
-                        let _ = save_png(&bytes, authorized);
-                    }
+                let copied = matches!(destination, SinkKind::Copy);
+                let succeeded = match destination {
+                    SinkKind::Copy => copy_png(doc.owner, &bytes, authorized).is_some(),
+                    SinkKind::Save => save_png(&bytes, authorized).is_some(),
+                };
+                if succeeded && doc.same_live_document() {
+                    region::show_capture_notice(&doc, copied);
                 }
             }
             Ok(())
@@ -435,13 +408,199 @@ fn capture_region(doc: MenuDocument, bounds: RECT, area: region::Region, destina
     );
 }
 
-fn selected(doc: MenuDocument, area: CaptureArea, destination: SinkKind) {
-    let began = Instant::now();
-    if !doc.use_once.claim(began, doc.same_live_document()) {
+// A native menu gesture opens one selector. Later selector buttons can use
+// it once; an old view, a different active profile, or a foreign popup
+// cannot drive normal scroll, request pixels, or choose an output sink.
+#[derive(Clone, Copy)]
+pub(super) struct PickerMetrics {
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+    pub document_width: f64,
+    pub document_height: f64,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct PickerArea {
+    pub left: f64,
+    pub top: f64,
+    pub width: f64,
+    pub height: f64,
+}
+
+pub(super) enum PickerChoice {
+    Copy(PickerArea),
+    Save(PickerArea),
+    Full,
+    Visible,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PickerPhase {
+    Virgin,
+    Open,
+    Closed,
+}
+
+fn parse_picker_metrics(reply: &str) -> Option<PickerMetrics> {
+    const CEILING: f64 = 1_000_000.0;
+    if reply.len() > 16_384 {
+        return None;
+    }
+    let payload: serde_json::Value = serde_json::from_str(reply).ok()?;
+    let view = payload.get("cssVisualViewport")?;
+    let page = payload.get("cssContentSize")?;
+    let metrics = PickerMetrics {
+        x: view.get("pageX")?.as_f64()?,
+        y: view.get("pageY")?.as_f64()?,
+        width: view.get("clientWidth")?.as_f64()?,
+        height: view.get("clientHeight")?.as_f64()?,
+        document_width: page.get("width")?.as_f64()?,
+        document_height: page.get("height")?.as_f64()?,
+    };
+    if page.get("x")?.as_f64()? != 0.0
+        || page.get("y")?.as_f64()? != 0.0
+        || ![metrics.x, metrics.y]
+            .iter()
+            .all(|v| (0.0..=CEILING).contains(v))
+        || ![metrics.width, metrics.height]
+            .iter()
+            .all(|v| (1.0..=16_384.0).contains(v))
+        || ![metrics.document_width, metrics.document_height]
+            .iter()
+            .all(|v| (1.0..=CEILING).contains(v))
+    {
+        return None;
+    }
+    Some(metrics)
+}
+
+fn picker_allowed(doc: &MenuDocument, picker: HWND) -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::{GW_OWNER, GetWindow};
+    doc.picker.get() == PickerPhase::Open
+        && !picker.0.is_null()
+        && unsafe { GetWindow(picker, GW_OWNER) }.ok() == Some(doc.owner)
+        && unsafe { GetForegroundWindow() == picker }
+        && doc.same_visible_document()
+        && unsafe { GetWindow(picker, GW_OWNER) }.ok() == Some(doc.owner)
+        && unsafe { GetForegroundWindow() == picker }
+}
+
+type MetricsReply = Box<dyn FnOnce(Option<PickerMetrics>)>;
+
+fn picker_metrics(doc: &MenuDocument, picker: HWND, done: MetricsReply) -> bool {
+    if !picker_allowed(doc, picker) {
+        return false;
+    }
+    let Ok(core) = (unsafe { doc.controller.CoreWebView2() }) else {
+        return false;
+    };
+    let doc = doc.clone();
+    let mut done = Some(done);
+    let reply = webview2_com::CallDevToolsProtocolMethodCompletedHandler::create(Box::new(
+        move |hr, value| {
+            if let Some(done) = done.take() {
+                done(if hr.is_ok() && picker_allowed(&doc, picker) {
+                    parse_picker_metrics(&value)
+                } else {
+                    None
+                });
+            }
+            Ok(())
+        },
+    ));
+    unsafe { core.CallDevToolsProtocolMethod(w!("Page.getLayoutMetrics"), w!("{}"), &reply) }
+        .is_ok()
+}
+
+fn picker_scroll(
+    doc: &MenuDocument,
+    picker: HWND,
+    pointer: (f64, f64),
+    delta: (f64, f64),
+    done: Box<dyn FnOnce()>,
+) -> bool {
+    if !picker_allowed(doc, picker)
+        || ![pointer.0, pointer.1]
+            .iter()
+            .all(|v| (0.0..=16_384.0).contains(v))
+        || ![delta.0, delta.1].iter().all(|v| v.is_finite())
+    {
+        return false;
+    }
+    let Ok(core) = (unsafe { doc.controller.CoreWebView2() }) else {
+        return false;
+    };
+    let target = doc.clone();
+    let mut done = Some(done);
+    let reply =
+        webview2_com::CallDevToolsProtocolMethodCompletedHandler::create(Box::new(move |hr, _| {
+            if hr.is_ok() && picker_allowed(&target, picker) {
+                if let Some(done) = done.take() {
+                    done();
+                }
+            }
+            Ok(())
+        }));
+    let payload = HSTRING::from(
+        serde_json::json!({
+            "type":"mouseWheel","x":pointer.0,"y":pointer.1,
+            "deltaX":delta.0.clamp(-240.0,240.0),"deltaY":delta.1.clamp(-240.0,240.0)
+        })
+        .to_string(),
+    );
+    if !picker_allowed(&doc, picker) {
+        return false;
+    }
+    unsafe { core.CallDevToolsProtocolMethod(w!("Input.dispatchMouseEvent"), &payload, &reply) }
+        .is_ok()
+}
+
+fn approved_picker_params(metrics: PickerMetrics, area: PickerArea) -> Option<serde_json::Value> {
+    if ![area.left, area.top, area.width, area.height]
+        .iter()
+        .all(|v| v.is_finite())
+        || area.left < 0.0
+        || area.top < 0.0
+        || area.width < 6.0
+        || area.height < 6.0
+    {
+        return None;
+    }
+    let x = area.left.floor();
+    let y = area.top.floor();
+    let right = (area.left + area.width).ceil().min(metrics.document_width);
+    let bottom = (area.top + area.height).ceil().min(metrics.document_height);
+    let w = right - x;
+    let h = bottom - y;
+    if !(6.0..=f64::from(MAX_EDGE)).contains(&w)
+        || !(6.0..=f64::from(MAX_EDGE)).contains(&h)
+        || !capture_size_allowed(w as u32, h as u32)
+        || area.left + area.width > metrics.document_width + 1.0
+        || area.top + area.height > metrics.document_height + 1.0
+    {
+        return None;
+    }
+    Some(serde_json::json!({
+        "format":"png","fromSurface":true,"captureBeyondViewport":true,
+        "clip":{"x":x,"y":y,"width":w,"height":h,"scale":1}
+    }))
+}
+
+fn start_interactive_picker(doc: MenuDocument) {
+    if !doc.use_once.claim(Instant::now(), doc.same_live_document()) {
         return;
     }
-    if matches!(area, CaptureArea::Region) {
-        let _ = region::select(doc, destination);
+    doc.picker.set(PickerPhase::Open);
+    if region::select_interactive(doc.clone()).is_none() {
+        doc.picker.set(PickerPhase::Closed);
+    }
+}
+
+fn resolve_picker(doc: MenuDocument, choice: PickerChoice) {
+    let began = Instant::now();
+    if doc.picker.replace(PickerPhase::Closed) != PickerPhase::Open || !doc.still_capturing(began) {
         return;
     }
     let Some(bounds) = viewport_bounds(&doc.controller) else {
@@ -450,50 +609,53 @@ fn selected(doc: MenuDocument, area: CaptureArea, destination: SinkKind) {
     let Ok(core) = (unsafe { doc.controller.CoreWebView2() }) else {
         return;
     };
-    match area {
-        CaptureArea::Visible => {
+    let (destination, region) = match choice {
+        PickerChoice::Visible => {
             capture(
                 &core,
                 doc,
                 began,
-                destination,
+                SinkKind::Save,
                 CaptureRequest::viewport(bounds, None),
             );
+            return;
         }
-        CaptureArea::FullPage => {
-            let reply_core = core.clone();
-            let handler = webview2_com::CallDevToolsProtocolMethodCompletedHandler::create(
-                Box::new(move |hr, reply| {
-                    if hr.is_ok() && doc.still_capturing(began) {
-                        if let Some(command) = approved_full_page_params(&reply) {
-                            capture(
-                                &reply_core,
-                                doc.clone(),
-                                began,
-                                destination,
-                                CaptureRequest {
-                                    command,
-                                    bounds: Some(bounds),
-                                    region: None,
-                                },
-                            );
-                        }
-                    }
-                    Ok(())
-                }),
-            );
-            let _ = unsafe {
-                core.CallDevToolsProtocolMethod(
-                    &HSTRING::from("Page.getLayoutMetrics"),
-                    &HSTRING::from("{}"),
-                    &handler,
-                )
-            };
-        }
-        CaptureArea::Region => unreachable!("native picker routed above"),
-    }
+        PickerChoice::Full => (SinkKind::Save, None),
+        PickerChoice::Copy(area) => (SinkKind::Copy, Some(area)),
+        PickerChoice::Save(area) => (SinkKind::Save, Some(area)),
+    };
+    let reply_core = core.clone();
+    let reply = webview2_com::CallDevToolsProtocolMethodCompletedHandler::create(Box::new(
+        move |hr, value| {
+            if hr.is_ok()
+                && doc.still_capturing(began)
+                && viewport_bounds(&doc.controller) == Some(bounds)
+            {
+                let params = match region {
+                    Some(area) => parse_picker_metrics(&value)
+                        .and_then(|metrics| approved_picker_params(metrics, area)),
+                    None => approved_full_page_params(&value),
+                };
+                if let Some(command) = params {
+                    capture(
+                        &reply_core,
+                        doc.clone(),
+                        began,
+                        destination,
+                        CaptureRequest {
+                            command,
+                            bounds: Some(bounds),
+                            region: None,
+                        },
+                    );
+                }
+            }
+            Ok(())
+        },
+    ));
+    let _ =
+        unsafe { core.CallDevToolsProtocolMethod(w!("Page.getLayoutMetrics"), w!("{}"), &reply) };
 }
-
 fn selected_text(raw: PWSTR) -> Option<String> {
     if raw.is_null() {
         return None;
@@ -539,6 +701,7 @@ pub(super) fn inject_custom_items(
         controller: controller.clone(),
         owner,
         use_once: Rc::new(MenuUse::new()),
+        picker: Rc::new(Cell::new(PickerPhase::Virgin)),
     };
     if !doc.same_live_document() {
         return false;
@@ -613,44 +776,27 @@ pub(super) fn inject_custom_items(
         }
     }
 
-    // The supported WebView2 native menu, not a document-drawn overlay.
+    // The original camera opens the picker directly. Both the compact
+    // and contextual native menu dispatch this same opaque command ID.
     let Ok(shot) = (unsafe {
         env.CreateContextMenuItem(
-            &HSTRING::from("Ekran görüntüsü al"),
+            w!("Ekran görüntüsü al"),
             None,
-            COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_SUBMENU,
+            COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_COMMAND,
         )
     }) else {
         return false;
     };
-    let Ok(children) = (unsafe { shot.Children() }) else {
-        return false;
-    };
-    for (index, (label, area, sink)) in (0u32..).zip(CAPTURE_MENU_OPTIONS) {
-        let Ok(item) = (unsafe {
-            env.CreateContextMenuItem(
-                &HSTRING::from(label),
-                None,
-                COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_COMMAND,
-            )
-        }) else {
-            return false;
-        };
-        let target = doc.clone();
-        let mut token = 0;
-        let handler = webview2_com::CustomItemSelectedEventHandler::create(Box::new(
-            move |_sender: Option<ICoreWebView2ContextMenuItem>, _| {
-                selected(target.clone(), area, sink);
-                Ok(())
-            },
-        ));
-        if unsafe { item.add_CustomItemSelected(&handler, &mut token) }.is_err()
-            || unsafe { children.InsertValueAtIndex(index, &item) }.is_err()
-        {
-            return false;
-        }
-    }
-    unsafe { items.InsertValueAtIndex(next, &shot) }.is_ok()
+    let mut token = 0;
+    let target = doc.clone();
+    let handler = webview2_com::CustomItemSelectedEventHandler::create(Box::new(
+        move |_sender: Option<ICoreWebView2ContextMenuItem>, _| {
+            start_interactive_picker(target.clone());
+            Ok(())
+        },
+    ));
+    unsafe { shot.add_CustomItemSelected(&handler, &mut token) }.is_ok()
+        && unsafe { items.InsertValueAtIndex(next, &shot) }.is_ok()
         && compact_menu::open(&doc, args, &shot)
 }
 
@@ -690,6 +836,35 @@ mod tests {
         assert_eq!(command["captureBeyondViewport"], true);
         assert!(!capture_size_allowed(8192, 8192));
         assert!(approved_full_page_params("{}").is_none());
+    }
+
+    #[test]
+    fn native_screenshot_long_selection_keeps_absolute_document_coordinates() {
+        let viewport = parse_picker_metrics(
+            r#"{"cssVisualViewport":{"pageX":0,"pageY":900,"clientWidth":1200,"clientHeight":700},"cssContentSize":{"x":0,"y":0,"width":1200,"height":4200}}"#,
+        )
+        .unwrap();
+        let area = PickerArea {
+            left: 100.0,
+            top: 400.0,
+            width: 700.0,
+            height: 1800.0,
+        };
+        let command = approved_picker_params(viewport, area).unwrap();
+        assert_eq!(command["captureBeyondViewport"], true);
+        assert_eq!(command["clip"]["x"], 100.0);
+        assert_eq!(command["clip"]["y"], 400.0);
+        assert_eq!(command["clip"]["height"], 1800.0);
+        assert!(
+            approved_picker_params(
+                viewport,
+                PickerArea {
+                    height: 4200.0,
+                    ..area
+                },
+            )
+            .is_none()
+        );
     }
 
     #[test]

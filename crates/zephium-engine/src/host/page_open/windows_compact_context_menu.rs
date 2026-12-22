@@ -1,6 +1,8 @@
 //! Browser-owned presentation of the compact blank-area menu. Native
 //! WebView2 event arguments own the resulting command IDs, never the page.
 use super::MenuDocument;
+#[path = "windows_compact_context_menu_visual.rs"]
+mod visual;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::OnceLock;
@@ -11,11 +13,13 @@ use windows::Win32::Foundation::{COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, POI
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::Com::CoTaskMemFree;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::UI::Controls::{DRAWITEMSTRUCT, ODS_DISABLED, ODS_FOCUS, ODS_SELECTED};
+#[cfg(test)]
+use windows::Win32::UI::Controls::ODS_DISABLED;
+use windows::Win32::UI::Controls::{DRAWITEMSTRUCT, ODS_FOCUS};
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetFocus, GetKeyState, SetActiveWindow, SetFocus, VK_DOWN, VK_ESCAPE, VK_LEFT, VK_RETURN,
-    VK_RIGHT, VK_SHIFT, VK_TAB, VK_UP,
+    GetFocus, GetKeyState, SetActiveWindow, SetFocus, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT,
+    VK_DOWN, VK_ESCAPE, VK_LEFT, VK_RETURN, VK_RIGHT, VK_SHIFT, VK_TAB, VK_UP,
 };
 use windows::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::*;
@@ -24,20 +28,72 @@ const CLASS: PCWSTR = w!("AetherCompactPageMenuNative");
 const OPEN: u32 = WM_APP + 81;
 const CLOSE: u32 = WM_APP + 82;
 const TIMER: usize = 1;
-const WIDTH: i32 = 238;
+const HOVER_TIMER: usize = 2;
+const WIDTH: i32 = 240;
 const HEIGHT: i32 = 90;
 const ITEM: i32 = 30;
 const SUBCLASS: usize = 0xa637;
-const BG: COLORREF = COLORREF(0x00221e1e);
-const EDGE: COLORREF = COLORREF(0x00342f2f);
-const SURFACE: COLORREF = COLORREF(0x00413a3a);
-const TEXT: COLORREF = COLORREF(0x00f0eeee);
-const MUTED: COLORREF = COLORREF(0x00868585);
 const RING: COLORREF = COLORREF(0x00f0bc9b);
 const CAMERA: usize = 3;
 const INSPECT: usize = 4;
 
 type Completion = Box<dyn FnOnce(Option<i32>)>;
+
+#[derive(Clone, Copy, Default)]
+struct Hover {
+    previous: Option<usize>,
+    current: Option<usize>,
+    when: Option<Instant>,
+}
+
+impl Hover {
+    fn opacity(self, index: usize) -> u8 {
+        let progress = self
+            .when
+            .map_or(1.0, |when| (when.elapsed().as_secs_f32() * 10.0).min(1.0));
+        let mut low = 0.0_f32;
+        let mut high = 1.0_f32;
+        for _ in 0..10 {
+            let t = (low + high) * 0.5;
+            let q = 1.0 - t;
+            let x = 3.0 * q * q * t * 0.25 + 3.0 * q * t * t * 0.25 + t * t * t;
+            if x < progress {
+                low = t;
+            } else {
+                high = t;
+            }
+        }
+        let t = (low + high) * 0.5;
+        let q = 1.0 - t;
+        let y = if progress >= 1.0 {
+            1.0
+        } else {
+            3.0 * q * q * t * 0.10 + 3.0 * q * t * t + t * t * t
+        };
+        if self.current == Some(index) {
+            (y * 255.0).round() as u8
+        } else if self.previous == Some(index) {
+            ((1.0 - y) * 255.0).round() as u8
+        } else {
+            0
+        }
+    }
+}
+
+fn hover(hwnd: HWND, p: &Popup, current: Option<usize>) {
+    let previous = p.hover.get().current;
+    if current != previous {
+        p.hover.set(Hover {
+            previous,
+            current,
+            when: Some(Instant::now()),
+        });
+        for i in [previous, current].into_iter().flatten() {
+            let _ = unsafe { InvalidateRect(p.controls.get(i).copied(), None, false) };
+        }
+        let _ = unsafe { SetTimer(Some(hwnd), HOVER_TIMER, 15, None) };
+    }
+}
 
 struct Row {
     label: Vec<u16>,
@@ -54,7 +110,9 @@ struct Popup {
     rows: Vec<Row>,
     fresh: Box<dyn Fn() -> bool>,
     done: RefCell<Option<Completion>>,
-    expanded: Cell<bool>,
+    visual: Rc<visual::Visual>,
+    hover: Cell<Hover>,
+    keyboard: Cell<bool>,
     started: Instant,
 }
 
@@ -84,17 +142,13 @@ fn scale(px: i32, dpi: u32) -> i32 {
 }
 
 fn layout(index: usize) -> (i32, i32, i32, i32) {
-    if index < 4 {
-        (7 + index as i32 * 56, 6, 55, 37)
-    } else if index == INSPECT {
-        (7, 52, WIDTH - 14, 30)
-    } else {
-        (
-            7,
-            HEIGHT + (index - INSPECT - 1) as i32 * ITEM,
-            WIDTH - 14,
-            ITEM - 2,
-        )
+    match index {
+        0 => (6, 6, 56, 34),
+        1 => (64, 6, 55, 34),
+        2 => (121, 6, 56, 34),
+        3 => (179, 6, 55, 34),
+        INSPECT => (6, 52, 228, 32),
+        _ => (6, HEIGHT + (index - INSPECT - 1) as i32 * ITEM, 228, ITEM),
     }
 }
 
@@ -107,12 +161,7 @@ fn clamp_position(click: POINT, w: i32, h: i32, area: RECT) -> (i32, i32) {
 
 fn place(hwnd: HWND, p: &Popup, show: bool) -> bool {
     let w = scale(WIDTH, p.scale);
-    let extra = if p.expanded.get() {
-        ITEM * (p.rows.len() - INSPECT - 1) as i32 + 6
-    } else {
-        0
-    };
-    let h = scale(HEIGHT + extra, p.scale);
+    let h = scale(HEIGHT, p.scale);
     let (x, y) = clamp_position(p.local, w, h, p.area);
     let radius = scale(24, p.scale);
     let mask = unsafe { CreateRoundRectRgn(0, 0, w + 1, h + 1, radius, radius) };
@@ -147,6 +196,7 @@ fn finish(hwnd: HWND, pressed: Option<usize>) {
     let Some(p) = p else { return };
     let was_foreground = unsafe { GetForegroundWindow() == hwnd };
     let _ = unsafe { KillTimer(Some(hwnd), TIMER) };
+    let _ = unsafe { KillTimer(Some(hwnd), HOVER_TIMER) };
     let destroyed = unsafe { DestroyWindow(hwnd) }.is_ok();
     if destroyed && was_foreground {
         let after = unsafe { GetForegroundWindow() };
@@ -169,18 +219,14 @@ fn finish(hwnd: HWND, pressed: Option<usize>) {
 }
 
 fn focus(hwnd: HWND, p: &Popup, from: usize, prev: bool) {
-    let count = if p.expanded.get() {
-        p.controls.len()
-    } else {
-        INSPECT + 1
-    };
+    let count = p.controls.len();
     for delta in 1..=count {
         let i = if prev {
             (from + count - delta) % count
         } else {
             (from + delta) % count
         };
-        if p.rows[i].id.is_some() || (i == CAMERA && p.rows.len() > INSPECT + 1) {
+        if i <= CAMERA || p.rows[i].id.is_some() {
             let _ = unsafe { SetFocus(Some(p.controls[i])) };
             return;
         }
@@ -188,171 +234,60 @@ fn focus(hwnd: HWND, p: &Popup, from: usize, prev: bool) {
     let _ = unsafe { SetFocus(Some(hwnd)) };
 }
 
-fn camera(hwnd: HWND, p: &Popup) {
-    if p.rows.len() <= INSPECT + 1 || !exclusive(hwnd, p) {
-        return;
-    }
-    p.expanded.set(!p.expanded.get());
-    if !place(hwnd, p, true) {
-        finish(hwnd, None);
-        return;
-    }
-    for button in &p.controls[INSPECT + 1..] {
-        let _ = unsafe { ShowWindow(*button, if p.expanded.get() { SW_SHOWNA } else { SW_HIDE }) };
-    }
-    if p.expanded.get() {
-        focus(hwnd, p, INSPECT, false);
-    }
-}
-
-fn paint_surface(window: HWND, canvas: HDC, dpi: u32) {
+fn paint_surface(window: HWND, canvas: HDC, p: &Popup) {
     let mut client = RECT::default();
-    if unsafe { GetClientRect(window, &mut client) }.is_err() {
-        return;
-    }
-    fill(canvas, &client, BG);
-    let s = |v| scale(v, dpi);
-    fill(
-        canvas,
-        &RECT {
-            left: s(8),
-            top: s(47),
-            right: client.right - s(8),
-            bottom: s(48),
-        },
-        EDGE,
-    );
-    if client.bottom > s(HEIGHT) {
-        fill(
-            canvas,
-            &RECT {
-                left: s(8),
-                top: s(85),
-                right: client.right - s(8),
-                bottom: s(86),
-            },
-            EDGE,
-        );
-    }
-    let brush = unsafe { CreateSolidBrush(EDGE) };
-    if !brush.0.is_null() {
-        let _ = unsafe { FrameRect(canvas, &client, brush) };
-        let _ = unsafe { DeleteObject(brush.into()) };
-    }
-}
-
-fn fill(dc: HDC, rect: &RECT, colour: COLORREF) {
-    let brush = unsafe { CreateSolidBrush(colour) };
-    if !brush.0.is_null() {
-        let _ = unsafe { FillRect(dc, rect, brush) };
-        let _ = unsafe { DeleteObject(brush.into()) };
+    if unsafe { GetClientRect(window, &mut client) }.is_ok() {
+        p.visual.panel(canvas, client);
     }
 }
 
 fn paint_row(draw: &DRAWITEMSTRUCT, p: &Popup, index: usize) {
-    let Some(row) = p.rows.get(index) else { return };
-    let dc = draw.hDC;
-    let r = draw.rcItem;
-    let code = draw.itemState.0;
-    let active = code & (ODS_FOCUS.0 | ODS_SELECTED.0) != 0;
-    let ink = if code & ODS_DISABLED.0 != 0 {
-        MUTED
-    } else {
-        TEXT
-    };
-    fill(dc, &r, if active { SURFACE } else { BG });
-    let sc = |v| scale(v, p.scale);
-    if active {
+    let focused = p.keyboard.get() && draw.itemState.0 & ODS_FOCUS.0 != 0;
+    p.visual
+        .button(draw.hDC, draw.rcItem, index, p.hover.get().opacity(index));
+    if focused {
+        // Pointer-open never inherits this accessibility indication.
+        let mut proof = draw.rcItem;
+        proof.left += 2;
+        proof.right -= 2;
+        proof.top += 2;
+        proof.bottom -= 2;
         let brush = unsafe { CreateSolidBrush(RING) };
         if !brush.0.is_null() {
-            let focus = RECT {
-                left: r.left + 1,
-                top: r.top + 1,
-                right: r.right - 1,
-                bottom: r.bottom - 1,
-            };
-            let _ = unsafe { FrameRect(dc, &focus, brush) };
+            let _ = unsafe { FrameRect(draw.hDC, &proof, brush) };
             let _ = unsafe { DeleteObject(brush.into()) };
         }
     }
-    if index >= INSPECT {
-        let _ = unsafe { SetBkMode(dc, TRANSPARENT) };
-        let _ = unsafe { SetTextColor(dc, ink) };
-        let _ = unsafe {
-            TextOutW(
-                dc,
-                r.left + sc(8),
-                (r.top + r.bottom) / 2 - sc(7),
-                &row.label,
-            )
-        };
-        return;
+}
+
+fn keys(owner: HWND, p: &Popup, index: Option<usize>, key: u16) -> bool {
+    if key == VK_ESCAPE.0 {
+        finish(owner, None);
+        return true;
     }
-    let center = ((r.left + r.right) / 2, (r.top + r.bottom) / 2);
-    let pen = unsafe { CreatePen(PS_SOLID, sc(2), ink) };
-    if pen.0.is_null() {
-        return;
+    if [VK_LEFT.0, VK_RIGHT.0, VK_UP.0, VK_DOWN.0, VK_TAB.0].contains(&key) {
+        p.keyboard.set(true);
+        let previous = key == VK_LEFT.0
+            || key == VK_UP.0
+            || (key == VK_TAB.0 && unsafe { GetKeyState(VK_SHIFT.0 as i32) } < 0);
+        focus(
+            owner,
+            p,
+            index.unwrap_or(if previous { 0 } else { INSPECT }),
+            previous,
+        );
+        return true;
     }
-    let old_pen = unsafe { SelectObject(dc, pen.into()) };
-    let old_brush = unsafe { SelectObject(dc, GetStockObject(NULL_BRUSH)) };
-    let line = |points: &[(i32, i32)]| {
-        let mut it = points.iter();
-        if let Some(&(x, y)) = it.next() {
-            let _ = unsafe { MoveToEx(dc, center.0 + sc(x), center.1 + sc(y), None) };
+    if key == VK_RETURN.0 {
+        if let Some(index) = index {
+            finish(owner, Some(index));
+        } else {
+            p.keyboard.set(true);
+            focus(owner, p, INSPECT, false);
         }
-        for &(x, y) in it {
-            let _ = unsafe { LineTo(dc, center.0 + sc(x), center.1 + sc(y)) };
-        }
-    };
-    match index {
-        0 => {
-            line(&[(7, 0), (-7, 0)]);
-            line(&[(-1, -6), (-7, 0), (-1, 6)]);
-        }
-        1 => {
-            line(&[(-7, 0), (7, 0)]);
-            line(&[(1, -6), (7, 0), (1, 6)]);
-        }
-        2 => {
-            line(&[
-                (6, -5),
-                (2, -7),
-                (-3, -6),
-                (-6, -3),
-                (-6, 2),
-                (-3, 6),
-                (2, 7),
-                (6, 4),
-            ]);
-            line(&[(6, -9), (6, -3), (0, -3)]);
-        }
-        3 => {
-            line(&[
-                (-8, -4),
-                (-4, -4),
-                (-2, -7),
-                (3, -7),
-                (5, -4),
-                (8, -4),
-                (8, 6),
-                (-8, 6),
-                (-8, -4),
-            ]);
-            let _ = unsafe {
-                Ellipse(
-                    dc,
-                    center.0 - sc(3),
-                    center.1 - sc(3),
-                    center.0 + sc(4),
-                    center.1 + sc(4),
-                )
-            };
-        }
-        _ => {}
+        return true;
     }
-    let _ = unsafe { SelectObject(dc, old_brush) };
-    let _ = unsafe { SelectObject(dc, old_pen) };
-    let _ = unsafe { DeleteObject(pen.into()) };
+    false
 }
 
 unsafe extern "system" fn button_proc(
@@ -363,36 +298,27 @@ unsafe extern "system" fn button_proc(
     _: usize,
     index: usize,
 ) -> LRESULT {
-    if message == WM_KEYDOWN {
-        let key = w.0 as u16;
-        let owner = unsafe { GetParent(hwnd) }.ok();
-        if let Some(owner) = owner {
-            if let Some(p) = popup(owner) {
-                if key == VK_ESCAPE.0 {
-                    if p.expanded.get() {
-                        camera(owner, &p);
-                        let _ = unsafe { SetFocus(Some(p.controls[CAMERA])) };
-                    } else {
-                        finish(owner, None);
+    if let Ok(owner) = unsafe { GetParent(hwnd) } {
+        if let Some(p) = popup(owner) {
+            match message {
+                WM_KEYDOWN if keys(owner, &p, Some(index), w.0 as u16) => return LRESULT(0),
+                WM_MOUSEMOVE => {
+                    if p.hover.get().current != Some(index) {
+                        hover(owner, &p, Some(index));
+                        let mut ev = TRACKMOUSEEVENT {
+                            cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
+                            dwFlags: TME_LEAVE, hwndTrack: hwnd, dwHoverTime: 0,
+                        };
+                        let _ = unsafe { TrackMouseEvent(&mut ev) };
                     }
-                    return LRESULT(0);
                 }
-                if matches!(key, k if [VK_LEFT.0, VK_RIGHT.0, VK_UP.0, VK_DOWN.0, VK_TAB.0].contains(&k))
-                {
-                    let previous = key == VK_LEFT.0
-                        || key == VK_UP.0
-                        || (key == VK_TAB.0 && unsafe { GetKeyState(VK_SHIFT.0 as i32) } < 0);
-                    focus(owner, &p, index, previous);
-                    return LRESULT(0);
-                }
-                if key == VK_RETURN.0 {
-                    if index == CAMERA {
-                        camera(owner, &p);
-                    } else {
-                        finish(owner, Some(index));
+                0x02a3 /* WM_MOUSELEAVE */ if p.hover.get().current == Some(index) => hover(owner,&p,None),
+                WM_LBUTTONDOWN => {
+                    if p.keyboard.replace(false) {
+                        let _ = unsafe { InvalidateRect(Some(hwnd),None,false) };
                     }
-                    return LRESULT(0);
                 }
+                _ => {}
             }
         }
     }
@@ -419,8 +345,23 @@ unsafe extern "system" fn procedure(hwnd: HWND, message: u32, w: WPARAM, l: LPAR
                     {
                         finish(hwnd, None);
                     } else {
-                        focus(hwnd, &p, INSPECT, false);
+                        let _ = unsafe { SetFocus(Some(hwnd)) };
                     }
+                }
+            }
+        }
+        WM_KEYDOWN if p.as_ref().is_some_and(|p| keys(hwnd, p, None, w.0 as u16)) => {}
+        WM_TIMER if w.0 == HOVER_TIMER => {
+            if let Some(p) = p.as_ref() {
+                let hover = p.hover.get();
+                for i in [hover.previous, hover.current].into_iter().flatten() {
+                    let _ = unsafe { InvalidateRect(p.controls.get(i).copied(), None, false) };
+                }
+                if hover
+                    .when
+                    .is_none_or(|when| when.elapsed() >= Duration::from_millis(100))
+                {
+                    let _ = unsafe { KillTimer(Some(hwnd), HOVER_TIMER) };
                 }
             }
         }
@@ -439,11 +380,7 @@ unsafe extern "system" fn procedure(hwnd: HWND, message: u32, w: WPARAM, l: LPAR
                     return LRESULT(0);
                 };
                 if p.controls.get(index).is_some_and(|h| h.0 as isize == l.0) {
-                    if index == CAMERA {
-                        camera(hwnd, &p);
-                    } else {
-                        finish(hwnd, Some(index));
-                    }
+                    finish(hwnd, Some(index));
                 }
             }
         }
@@ -463,7 +400,7 @@ unsafe extern "system" fn procedure(hwnd: HWND, message: u32, w: WPARAM, l: LPAR
             let mut paint = PAINTSTRUCT::default();
             let dc = unsafe { BeginPaint(hwnd, &mut paint) };
             if let Some(p) = p {
-                paint_surface(hwnd, dc, p.scale);
+                paint_surface(hwnd, dc, &p);
             }
             let _ = unsafe { EndPaint(hwnd, &paint) };
         }
@@ -585,19 +522,7 @@ fn rows(
         };
         buttons[index].id = command(&item);
     }
-    let children = unsafe { capture.Children() }.ok()?;
-    let mut count = 0;
-    unsafe { children.Count(&mut count) }.ok()?;
-    if count != 6 {
-        return None;
-    }
-    for i in 0..count {
-        let item = unsafe { children.GetValueAtIndex(i) }.ok()?;
-        buttons.push(Row {
-            label: name(&item, true)?.encode_utf16().collect(),
-            id: command(&item),
-        });
-    }
+    buttons[CAMERA].id = Some(command(capture)?);
     // Command IDs are scoped to one native event. Don't accept ambiguity.
     let mut ids = std::collections::HashSet::new();
     if buttons
@@ -630,7 +555,7 @@ fn create(owner: HWND, dpi: u32, rows: &[Row]) -> Option<(HWND, Vec<HWND>)> {
     }
     .ok()?;
     let mut controls = Vec::new();
-    for (index, row) in rows.iter().enumerate() {
+    for (index, row) in rows.iter().take(INSPECT + 1).enumerate() {
         let mut title = row.label.clone();
         title.push(0);
         let (x, y, w, h) = layout(index);
@@ -638,7 +563,9 @@ fn create(owner: HWND, dpi: u32, rows: &[Row]) -> Option<(HWND, Vec<HWND>)> {
         if index <= INSPECT {
             style |= WS_VISIBLE;
         }
-        if row.id.is_none() && !(index == CAMERA && rows.len() > INSPECT + 1) {
+        // The old Back/Forward buttons kept their appearance at history
+        // boundaries and just closed the menu without acting.
+        if index > CAMERA && row.id.is_none() {
             style |= WS_DISABLED;
         }
         let button = unsafe {
@@ -714,6 +641,7 @@ pub(super) fn open(
             return None;
         }
         let dpi = unsafe { GetDpiForWindow(doc.owner) }.clamp(96, 480);
+        let visual = visual::Visual::load(dpi)?;
         let (window, controls) = create(doc.owner, dpi, &rows)?;
         if !doc.same_live_document() {
             let _ = unsafe { DestroyWindow(window) };
@@ -729,8 +657,7 @@ pub(super) fn open(
             if let Some(id) = choice.filter(|_| apply.same_live_document()) {
                 if unsafe { result.SetSelectedCommandId(id) }.is_ok() && !apply.same_live_document()
                 {
-                    // WebView2's documented -1 means no selection. Recheck
-                    // after COM calls that could enter application messages.
+                    // The documented -1 means no selection after COM re-entry.
                     let _ = unsafe { result.SetSelectedCommandId(-1) };
                 }
             }
@@ -747,7 +674,9 @@ pub(super) fn open(
             rows,
             fresh: Box::new(move || fresh.same_visible_document()),
             done: RefCell::new(Some(done)),
-            expanded: Cell::new(false),
+            visual,
+            hover: Cell::new(Hover::default()),
+            keyboard: Cell::new(false),
             started: Instant::now(),
         });
         OPEN_MENU.with(|slot| {
@@ -768,7 +697,7 @@ mod tests {
     #[test]
     fn compact_page_menu_layout_and_negative_monitor_geometry() {
         let slots: Vec<_> = (0..5).map(layout).collect();
-        assert_eq!((WIDTH, HEIGHT), (238, 90));
+        assert_eq!((WIDTH, HEIGHT), (240, 90));
         assert!(slots[..4]
             .windows(2)
             .all(|pair| pair[0].0 + pair[0].2 < pair[1].0));
@@ -786,9 +715,9 @@ mod tests {
                     bottom: 960
                 }
             ),
-            (-238, 870)
+            (-240, 870)
         );
-        assert_eq!(scale(WIDTH, 144), 357);
+        assert_eq!(scale(WIDTH, 144), 360);
         assert_eq!(layout(5).1, 90);
     }
 
@@ -862,13 +791,7 @@ mod tests {
                         let core = unsafe { controller.CoreWebView2() }.ok()?.cast::<ICoreWebView2_2>().ok()?;
                         let env = unsafe { core.Environment() }.ok()?.cast::<ICoreWebView2Environment9>().ok()?;
                         let capture = unsafe { env.CreateContextMenuItem(
-                            w!("Ekran görüntüsü al"), None, COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_SUBMENU) }.ok()?;
-                        let children = unsafe { capture.Children() }.ok()?;
-                        for (i, (text, _, _)) in super::super::CAPTURE_MENU_OPTIONS.iter().enumerate() {
-                            let row = unsafe { env.CreateContextMenuItem(
-                                &windows::core::HSTRING::from(*text), None, COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_COMMAND) }.ok()?;
-                            unsafe { children.InsertValueAtIndex(i as u32, &row) }.ok()?;
-                        }
+                            w!("Ekran görüntüsü al"), None, COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_COMMAND) }.ok()?;
                         let items = unsafe { args.MenuItems() }.ok()?;
                         unsafe { items.InsertValueAtIndex(0, &capture) }.ok()?;
                         rows(args, &capture)
@@ -909,15 +832,19 @@ mod tests {
                 .take()
                 .unwrap()
                 .expect("native blank-area projection");
-            assert_eq!(rows.len(), 11);
+            assert_eq!(rows.len(), 5);
             assert!(rows[2].id.is_some() && rows[4].id.is_some());
-            assert!(rows[5..].iter().all(|row| row.id.is_some()));
-            let (window, controls) = create(host, 96, &rows).unwrap();
+            assert!(rows[CAMERA].id.is_some());
+            let dpi = std::env::var("AETHER_MENU_FIXTURE_DPI")
+                .ok()
+                .and_then(|value| value.parse::<u32>().ok())
+                .unwrap_or(96);
+            let (window, controls) = create(host, dpi, &rows).unwrap();
             let overlay = FixtureHost(window);
             let p = Popup {
                 owner: host,
                 previous: Cell::new(HWND::default()),
-                scale: 96,
+                scale: dpi,
                 local: POINT { x: offscreen, y: 0 },
                 area: RECT {
                     left: offscreen,
@@ -929,7 +856,9 @@ mod tests {
                 rows,
                 fresh: Box::new(|| false),
                 done: RefCell::new(None),
-                expanded: Cell::new(false),
+                visual: visual::Visual::load(dpi).unwrap(),
+                hover: Cell::new(Hover::default()),
+                keyboard: Cell::new(false),
                 started: Instant::now(),
             };
             assert!(place(window, &p, false));
@@ -940,7 +869,7 @@ mod tests {
                     window_box.right - window_box.left,
                     window_box.bottom - window_box.top
                 ),
-                (238, 90)
+                (scale(WIDTH, dpi), scale(HEIGHT, dpi))
             );
             assert!(window_box.left >= offscreen);
             assert_ne!(unsafe { GetForegroundWindow() }, window);
@@ -1012,11 +941,12 @@ mod tests {
     fn write_fixture_image(window: HWND, popup: &Popup, path: &std::path::Path) {
         // This is a render of our own chrome paint functions into a new memory
         // bitmap: never read or capture desktop, WebView or another window.
+        let (width, height) = (scale(WIDTH, popup.scale), scale(HEIGHT, popup.scale));
         let format = BITMAPINFO {
             bmiHeader: BITMAPINFOHEADER {
                 biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
-                biWidth: WIDTH,
-                biHeight: -HEIGHT,
+                biWidth: width,
+                biHeight: -height,
                 biPlanes: 1,
                 biBitCount: 32,
                 biCompression: BI_RGB.0,
@@ -1031,15 +961,16 @@ mod tests {
             unsafe { CreateDIBSection(Some(dc), &format, DIB_RGB_COLORS, &mut bits, None, 0) }
                 .unwrap();
         let old = unsafe { SelectObject(dc, bmp.into()) };
-        paint_surface(window, dc, 96);
+        paint_surface(window, dc, popup);
         for i in 0..=INSPECT {
             let (left, top, w, h) = layout(i);
+            let sc = |v| scale(v, popup.scale);
             let draw = DRAWITEMSTRUCT {
                 rcItem: RECT {
-                    left,
-                    top,
-                    right: left + w,
-                    bottom: top + h,
+                    left: sc(left),
+                    top: sc(top),
+                    right: sc(left + w),
+                    bottom: sc(top + h),
                 },
                 hDC: dc,
                 itemState: if popup.rows[i].id.is_some() || i == CAMERA {
@@ -1053,22 +984,10 @@ mod tests {
         }
         let _ = unsafe { GdiFlush() };
         let rendered =
-            unsafe { std::slice::from_raw_parts(bits.cast::<u8>(), (WIDTH * HEIGHT * 4) as usize) };
-        let mut rgba = Vec::with_capacity(rendered.len());
-        for y in 0..HEIGHT {
-            for x in 0..WIDTH {
-                let cursor = ((y * WIDTH + x) * 4) as usize;
-                let dx = (x as f32 + 0.5 - WIDTH as f32 / 2.0).abs() + 12.0 - WIDTH as f32 / 2.0;
-                let dy = (y as f32 + 0.5 - HEIGHT as f32 / 2.0).abs() + 12.0 - HEIGHT as f32 / 2.0;
-                let alpha = ((12.0 - dx.max(0.0).hypot(dy.max(0.0))) * 255.0 + 127.5)
-                    .clamp(0.0, 255.0) as u8;
-                rgba.extend_from_slice(&[
-                    rendered[cursor + 2],
-                    rendered[cursor + 1],
-                    rendered[cursor],
-                    alpha,
-                ]);
-            }
+            unsafe { std::slice::from_raw_parts(bits.cast::<u8>(), (width * height * 4) as usize) };
+        let mut rgb = Vec::with_capacity((width * height * 3) as usize);
+        for pixel in rendered.chunks_exact(4) {
+            rgb.extend_from_slice(&[pixel[2], pixel[1], pixel[0]]);
         }
         let _ = unsafe { SelectObject(dc, old) };
         let _ = unsafe { DeleteObject(bmp.into()) };
@@ -1078,13 +997,13 @@ mod tests {
             .create_new(true)
             .open(path)
             .unwrap();
-        let mut encoder = png::Encoder::new(output, WIDTH as u32, HEIGHT as u32);
-        encoder.set_color(png::ColorType::Rgba);
+        let mut encoder = png::Encoder::new(output, width as u32, height as u32);
+        encoder.set_color(png::ColorType::Rgb);
         encoder.set_depth(png::BitDepth::Eight);
         encoder
             .write_header()
             .unwrap()
-            .write_image_data(&rgba)
+            .write_image_data(&rgb)
             .unwrap();
     }
 }
