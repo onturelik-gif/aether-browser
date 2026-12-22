@@ -1,0 +1,111 @@
+<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'"><style>html,body{margin:0;background:transparent;overflow:hidden}</style><script>document.addEventListener("DOMContentLoaded",function(){
+      var root = document.createElement('div');
+      root.id = '__aether_shot_root';
+      root.style.cssText = 'position:fixed;inset:0;z-index:2147483647;cursor:crosshair;user-select:none;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;';
+
+      var veil = document.createElement('div');
+      veil.style.cssText = 'position:fixed;inset:0;background:rgba(8,12,20,0.42);pointer-events:none;transition:opacity 120ms ease;';
+      root.appendChild(veil);
+
+      var sel = document.createElement('div');
+      sel.style.cssText = 'position:fixed;display:none;border:2px solid #38bdf8;border-radius:4px;box-shadow:0 0 0 99999px rgba(8,12,20,0.48),0 0 22px rgba(56,189,248,0.35);pointer-events:none;';
+      root.appendChild(sel);
+
+      var dimBadge = document.createElement('div');
+      dimBadge.style.cssText = 'position:fixed;display:none;padding:4px 9px;border-radius:7px;background:rgba(15,19,28,0.92);color:#e2e8f0;border:1px solid rgba(56,189,248,0.35);font-size:11.5px;font-weight:600;pointer-events:none;font-variant-numeric:tabular-nums;';
+      root.appendChild(dimBadge);
+
+      var topBar = document.createElement('div');
+      topBar.style.cssText = 'position:fixed;top:16px;left:50%;transform:translateX(-50%);display:flex;align-items:center;gap:8px;padding:7px 10px 7px 14px;border-radius:12px;background:rgba(15,19,28,0.92);color:#f1f5f9;border:1px solid rgba(255,255,255,0.14);box-shadow:0 12px 32px rgba(0,0,0,0.48);backdrop-filter:blur(16px);cursor:default;';
+
+      var hint = document.createElement('span');
+      hint.textContent = 'Alan seçmek için sürükle · Aşağı kaydırarak uzun görüntü al';
+      hint.style.cssText = 'font-size:12px;color:#cbd5e1;margin-right:4px;white-space:nowrap;';
+      topBar.appendChild(hint);
+
+      function makeBtn(label, primary) {
+        var b = document.createElement('button');
+        b.type = 'button';
+        b.textContent = label;
+        b.style.cssText = primary
+          ? 'padding:5px 11px;border-radius:8px;border:0;background:linear-gradient(135deg,#0ea5e9,#6366f1);color:#fff;font-size:12px;font-weight:600;cursor:pointer;white-space:nowrap;'
+          : 'padding:5px 10px;border-radius:8px;border:1px solid rgba(255,255,255,0.14);background:rgba(255,255,255,0.07);color:#f1f5f9;font-size:12px;font-weight:550;cursor:pointer;white-space:nowrap;';
+        return b;
+      }
+
+      var btnFull = makeBtn('Tüm Sayfa', false);
+      var btnVis = makeBtn('Görünür Alan', false);
+      var btnCancelTop = makeBtn('İptal', false);
+      topBar.appendChild(btnFull);
+      topBar.appendChild(btnVis);
+      topBar.appendChild(btnCancelTop);
+      root.appendChild(topBar);
+
+      var actions = document.createElement('div');
+      actions.style.cssText = 'position:fixed;display:none;align-items:center;gap:6px;padding:6px 8px;border-radius:11px;background:rgba(15,19,28,0.94);border:1px solid rgba(56,189,248,0.35);box-shadow:0 10px 28px rgba(0,0,0,0.5);backdrop-filter:blur(16px);cursor:default;';
+      var btnCopy = makeBtn('Panoya Kopyala', true);
+      var btnSave = makeBtn('PNG Kaydet', false);
+      var btnRetry = makeBtn('Yeniden Seç', false);
+      var btnCancel = makeBtn('İptal', false);
+      actions.appendChild(btnCopy);
+      actions.appendChild(btnSave);
+      actions.appendChild(btnRetry);
+      actions.appendChild(btnCancel);
+      root.appendChild(actions);
+
+      function renderBox(r, dragging, hasBox) {
+
+        if (r.w < 4 || r.h < 4) {
+          sel.style.display = 'none';
+          dimBadge.style.display = 'none';
+          veil.style.display = 'block';
+          actions.style.display = 'none';
+          return;
+        }
+        veil.style.display = 'none';
+        var vx = r.x;
+        var vy = r.y;
+        sel.style.display = 'block';
+        sel.style.left = Math.round(vx) + 'px';
+        sel.style.top = Math.round(vy) + 'px';
+        sel.style.width = Math.round(r.w) + 'px';
+        sel.style.height = Math.round(r.h) + 'px';
+
+        dimBadge.style.display = 'block';
+        dimBadge.textContent = Math.round(r.w) + ' × ' + Math.round(r.h) + ' px';
+        var bx = Math.min(Math.max(vx, 8), window.innerWidth - 120);
+        var by = Math.min(Math.max(vy - 30, 68), window.innerHeight - 36);
+        dimBadge.style.left = Math.round(bx) + 'px';
+        dimBadge.style.top = Math.round(by) + 'px';
+
+        if (!dragging && hasBox) {
+          actions.style.display = 'flex';
+          var ax = Math.min(Math.max(vx + r.w - 310, 12), Math.max(12, window.innerWidth - 330));
+          var ay = vy + r.h + 10;
+          if (ay > window.innerHeight - 54) ay = Math.max(68, vy - 48);
+          actions.style.left = Math.round(ax) + 'px';
+          actions.style.top = Math.round(ay) + 'px';
+        } else {
+          actions.style.display = 'none';
+        }
+      }
+
+document.body.appendChild(root);
+Object.defineProperty(window,"renderNativePickerState",{value:function(r,dragging,hasBox){renderBox(r,dragging,hasBox)}});
+
+Object.defineProperty(window,"nativePickerFrame",{value:function(revision,r,dragging,hasBox,keyboard){
+  renderBox(r,dragging,hasBox);
+  const visible = [[topBar,"top"],[btnFull,"full"],[btnVis,"visible"],[btnCancelTop,"cancel-top"]];
+  if (actions.style.display!=="none") visible.push([actions,"bottom"],[btnCopy,"copy"],[btnSave,"save"],[btnRetry,"again"],[btnCancel,"cancel-bottom"]);
+  const w=window.innerWidth,h=window.innerHeight;
+  for (const [node,id] of visible) node.style.outline = id===keyboard ? "2px solid #38bdf8" : "";
+  const rows=[];
+  for (const [node,id] of visible) {
+    const b=node.getBoundingClientRect();
+    const l=Math.max(0,b.left), t=Math.max(0,b.top), r=Math.min(w,b.right), d=Math.min(h,b.bottom);
+    if(l<r&&t<d) rows.push([id,[l,t,r,d]]);
+  }
+  return [revision,[w,h],rows];
+}});
+
+});</script>

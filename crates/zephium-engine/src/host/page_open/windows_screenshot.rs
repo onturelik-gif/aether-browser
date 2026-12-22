@@ -1,4 +1,6 @@
 //! Browser-owned Windows screenshot commands, admitted only by a native menu.
+#[cfg(test)]
+use std::cell::RefCell;
 use std::cell::Cell;
 use std::io::Write;
 use std::rc::Rc;
@@ -330,6 +332,10 @@ fn save_png(bytes: &[u8], authorized: impl Fn() -> bool) -> Option<()> {
     out.write_all(bytes).ok()
 }
 
+#[cfg(test)]
+thread_local! {
+    static PICKER_FIXTURE_SINK: RefCell<Option<Box<dyn Fn(bool,&[u8])>>> = RefCell::new(None);
+}
 fn capture(
     core: &ICoreWebView2,
     doc: MenuDocument,
@@ -371,6 +377,10 @@ fn capture(
                 // failure, and no fallback action on failed or stale admission.
                 let authorized = || doc.still_capturing(began) && request.same_view(&doc);
                 let copied = matches!(destination, SinkKind::Copy);
+                #[cfg(test)]
+                if PICKER_FIXTURE_SINK.with(|s| s.borrow().as_ref().map(|sink| sink(copied, &bytes)).is_some()) {
+                    return Ok(());
+                }
                 let succeeded = match destination {
                     SinkKind::Copy => copy_png(doc.owner, &bytes, authorized).is_some(),
                     SinkKind::Save => save_png(&bytes, authorized).is_some(),
@@ -802,6 +812,234 @@ pub(super) fn inject_custom_items(
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    #[ignore = "explicit foreground approval required: temporary app-owned Windows fixture"]
+    fn foreground_original_picker_capture_fixture() {
+        use std::time::Duration;
+        use windows::Win32::Foundation::{LPARAM, WPARAM};
+        use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED};
+        use windows::Win32::UI::WindowsAndMessaging::*;
+        use wry::{WebViewBuilderExtWindows, WebViewExtWindows};
+
+        // Same interactive desktop and shell session, or don't create a window.
+        #[link(name="user32")]
+        unsafe extern "system" {
+            fn GetThreadDesktop(tid:u32)->isize;
+            fn OpenInputDesktop(flags:u32,inherit:i32,access:u32)->isize;
+            fn GetUserObjectInformationW(object:isize,index:i32,info:*mut u16,len:u32,needed:*mut u32)->i32;
+            fn CloseDesktop(desktop:isize)->i32;
+        }
+        #[link(name="kernel32")]
+        unsafe extern "system" {fn ProcessIdToSessionId(pid:u32, session:*mut u32)->i32;fn GetCurrentThreadId()->u32;}
+        fn desktop_name(handle:isize)->Option<String> {
+            let mut w=[0u16;128];let mut n=0;
+            if handle==0 || unsafe{GetUserObjectInformationW(handle,2,w.as_mut_ptr(),256,&mut n)}==0{return None;}
+            let end=w.iter().position(|c|*c==0)?;
+            Some(String::from_utf16_lossy(&w[..end]))
+        }
+        use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTOPRIMARY};
+        let shell=unsafe{GetShellWindow()};
+        let mut shell_pid=0; let mut session=0;let mut shell_session=0;
+        let _=unsafe{GetWindowThreadProcessId(shell,Some(&mut shell_pid))};
+        let input=unsafe{OpenInputDesktop(0,0,1)}; // DESKTOP_READOBJECTS, no switch or input rights
+        let current=desktop_name(unsafe{GetThreadDesktop(GetCurrentThreadId())});
+        let input_name=desktop_name(input);if input!=0 {let _=unsafe{CloseDesktop(input)};}
+        let same_session=unsafe{ProcessIdToSessionId(std::process::id(),&mut session)!=0 &&
+            ProcessIdToSessionId(shell_pid,&mut shell_session)!=0 && session!=0 && session==shell_session};
+        assert!(same_session && current.is_some() && current==input_name && !shell.0.is_null(),
+            "FIXTURE PRECHECK REFUSED: shell={shell_pid} session={session}/{shell_session} desktop={current:?}/{input_name:?}; created no window");
+        let monitor=unsafe{MonitorFromWindow(shell,MONITOR_DEFAULTTOPRIMARY)};
+        let mut info=MONITORINFO{cbSize:std::mem::size_of::<MONITORINFO>() as u32,..Default::default()};
+        assert!(unsafe{GetMonitorInfoW(monitor,&mut info)}.as_bool(),"fixture monitor lookup");
+        let work=info.rcWork;
+        let x=work.left+(work.right-work.left-760).max(0)/2;
+        let y=work.top+(work.bottom-work.top-510).max(0)/2;
+
+        struct Owned(HWND);
+        impl Drop for Owned {
+            fn drop(&mut self) { unsafe { let _=DestroyWindow(self.0);  } }
+        }
+        impl raw_window_handle::HasWindowHandle for Owned {
+            fn window_handle(&self) -> Result<raw_window_handle::WindowHandle<'_>,raw_window_handle::HandleError> {
+                use raw_window_handle::{HandleError,RawWindowHandle,Win32WindowHandle,WindowHandle};
+                let h=std::num::NonZeroIsize::new(self.0.0 as isize).ok_or(HandleError::Unavailable)?;
+                Ok(unsafe { WindowHandle::borrow_raw(RawWindowHandle::Win32(Win32WindowHandle::new(h))) })
+            }
+        }
+        fn until(stage: &str, mut ready: impl FnMut()->bool) {
+            let end=Instant::now()+Duration::from_secs(5);
+            while !ready() {
+                assert!(Instant::now()<end,"timed out: {stage}");
+                unsafe { let mut msg=MSG::default(); while PeekMessageW(&mut msg,None,0,0,PM_REMOVE).as_bool() {
+                        let _=TranslateMessage(&msg); DispatchMessageW(&msg);
+                    }
+                    let _=MsgWaitForMultipleObjectsEx(None,16,QS_ALLINPUT,MWMO_INPUTAVAILABLE);
+                }
+            }
+        }
+        unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }.ok().unwrap();
+        {
+
+            let host=Owned(unsafe { CreateWindowExW(WS_EX_APPWINDOW,w!("STATIC"),w!("Aether — Geçici Sağ Tık Testi"),
+                WS_OVERLAPPEDWINDOW, x,y,760,510,None,None,None,None) }.unwrap());
+            let tmp=tempfile::Builder::new().prefix("aether-picker-original-fixture-").tempdir().unwrap();
+            let mut context=wry::WebContext::new(Some(tmp.path().join("profile")));
+            let loaded=Rc::new(Cell::new(false)); let got=loaded.clone();
+            let doc_slot=Rc::new(RefCell::new(None::<MenuDocument>));let menu_doc=doc_slot.clone();
+            let view=wry::WebViewBuilder::new_with_web_context(&mut context).with_incognito(true)
+                .with_focused(false)
+                .with_bounds(wry::Rect {position:wry::dpi::PhysicalPosition::new(0,0).into(),size:wry::dpi::PhysicalSize::new(720,450).into()})
+                .with_html("<!doctype html><meta charset=utf-8><style>html,body{margin:0}body{height:1000px;background:#35a4bc}h1{margin:0;padding:35px;color:#231755;background:#ffcf27}</style><h1>Aether — Geçici Sağ Tık Testi</h1><p>Known repeatable pixels only.</p><button style='margin:10px 34px;padding:12px 22px' onclick='if(event.isTrusted)document.body.dataset.started=1'>TESTİ BAŞLAT</button>")
+                .with_navigation_event_handler(move |e| { if e.phase==wry::NavigationEventPhase::Finished { got.set(true); } })
+                .with_default_context_menus(true)
+                .with_native_context_menu_handler(move |controller,args| {
+                    let Some(doc)=menu_doc.borrow().clone() else{return false;};
+                    let sink=Sink::new(Arc::new(|_|{}));
+                    super::super::filter_windows_context_menu(&doc.source,&doc.permit,&sink,&doc.navigation,&doc.presented,&doc.visibility,controller,args)
+                })
+                .build_as_child(&host).unwrap();
+            until("synthetic local page loaded",||loaded.get());
+            unsafe { let _=ShowWindow(host.0,SW_SHOWNOACTIVATE); }
+            let mut title=[0u16;100]; let len=unsafe{GetWindowTextW(host.0,&mut title)};
+            assert_eq!(String::from_utf16_lossy(&title[..len as usize]),"Aether — Geçici Sağ Tık Testi");
+            assert!(unsafe{IsWindowVisible(host.0)}.as_bool() && !unsafe{IsIconic(host.0)}.as_bool());
+            let mut rect=RECT::default();unsafe{GetWindowRect(host.0,&mut rect)}.unwrap();
+            let ex=unsafe{GetWindowLongPtrW(host.0,GWL_EXSTYLE)} as u32;
+            assert!(ex & WS_EX_APPWINDOW.0 !=0 && ex & WS_EX_TOOLWINDOW.0 ==0);
+            assert!(unsafe{GetWindow(host.0,GW_OWNER)}.is_err());
+            eprintln!("FIXTURE SHELL CANDIDATE pid={} session={session} desktop={current:?} monitor={monitor:?} rect={rect:?} APPWINDOW=true owner=false minimized=false",std::process::id());
+            let ready=Rc::new(Cell::new(false)); let got=ready.clone();
+            let cb=webview2_com::ExecuteScriptCompletedHandler::create(Box::new(move |hr,s| {
+                got.set(hr.is_ok()&&s=="true"); Ok(())
+            }));
+            unsafe{view.webview().ExecuteScript(w!("Array.from(document.querySelectorAll('button')).some(b=>b.textContent==='TESTİ BAŞLAT'&&b.getBoundingClientRect().width>50)"),&cb)}.unwrap();
+            until("visible manual click button",||ready.get());
+            eprintln!("FIXTURE MANUAL READY: Aether — Geçici Sağ Tık Testi | TESTİ BAŞLAT | waiting 150s");
+            let end=Instant::now()+Duration::from_secs(150);
+            let mut clicked=false;
+            while Instant::now()<end {
+                let ack=Rc::new(Cell::new(None));let got=ack.clone();
+                let cb=webview2_com::ExecuteScriptCompletedHandler::create(Box::new(move |hr,s| {
+                    got.set(Some(hr.is_ok()&&s=="true")); Ok(())
+                }));
+                unsafe{view.webview().ExecuteScript(w!("document.body.dataset.started==='1'"),&cb)}.unwrap();
+                until("manual input readback",||ack.get().is_some());
+                if ack.get()==Some(true)&&unsafe{GetForegroundWindow()}==host.0 {clicked=true;break;}
+                std::thread::sleep(Duration::from_millis(180));
+            }
+            assert!(clicked,"FIXTURE MANUAL TIMEOUT; no picker or capture invoked");
+            eprintln!("FIXTURE MANUAL CLICK VERIFIED");
+            let item=ItemId::generate();
+            let token=Arc::new(AtomicBool::new(true));
+            let nav=NavigationEpochTracker::new();
+            let url="about:blank";
+            nav.begin(url).expect("fixture navigation");
+            for phase in [wry::NavigationEventPhase::Started,wry::NavigationEventPhase::Committed] {
+                nav.observe_navigation(&wry::NavigationEvent{id:wry::NavigationId::from_raw(1),phase,url:url.to_owned()});
+            }
+            let vis=Rc::new(CaptureVisibility::default()); vis.set(true);
+            let document=MenuDocument{source:Rc::new(Cell::new(item)),item,permit:EventPermit::bound(&token),
+                token,navigation:nav.clone(),committed:nav.current_committed().unwrap(),activity:nav.activity_snapshot().unwrap(),
+                presented:Arc::new(AtomicBool::new(true)),visibility:vis.clone(),visibility_stamp:vis.stamp().unwrap(),
+                controller:view.controller(),owner:host.0,use_once:Rc::new(MenuUse::new()),
+                picker:Rc::new(Cell::new(PickerPhase::Virgin))};
+            assert!(document.same_live_document(),"synthetic source focus/geometry");
+            fn event(hwnd:HWND,msg:u32,p:(i32,i32),keys:usize) {
+                assert_eq!(unsafe {GetForegroundWindow()},hwnd);
+                let xy=((p.1 as u16 as u32)<<16)|(p.0 as u16 as u32);
+                unsafe { let _=SendMessageW(hwnd,msg,Some(WPARAM(keys)),Some(LPARAM(xy as isize))); }
+            }
+            let output=Rc::new(RefCell::new(Vec::<(bool,usize,Vec<u8>)>::new()));
+            let received=output.clone();
+            PICKER_FIXTURE_SINK.with(|s| *s.borrow_mut()=Some(Box::new(move |copy,bytes| received.borrow_mut().push((copy,bytes.len(),bytes.to_vec())))));
+            struct Clear;
+            impl Drop for Clear { fn drop(&mut self) { PICKER_FIXTURE_SINK.with(|s| s.borrow_mut().take()); } }
+            let _clear=Clear;
+            for (n,button) in ["visible","full","save","copy","cancel"].into_iter().enumerate() {
+                let mut doc=document.clone();
+                doc.use_once=Rc::new(MenuUse::new());
+                doc.picker=Rc::new(Cell::new(PickerPhase::Virgin));
+                if n==0 {
+                    *doc_slot.borrow_mut()=Some(doc.clone());
+                    for kind in ["mousePressed","mouseReleased"] {
+                        let sent=Rc::new(Cell::new(false));let ack=sent.clone();
+                        let cb=webview2_com::CallDevToolsProtocolMethodCompletedHandler::create(Box::new(move |hr,_|{hr?;ack.set(true);Ok(())}));
+                        let data=HSTRING::from(serde_json::json!({"type":kind,"x":410,"y":210,"button":"right","clickCount":1}).to_string());
+                        unsafe{view.webview().CallDevToolsProtocolMethod(w!("Input.dispatchMouseEvent"),&data,&cb)}.unwrap();
+                        until("owned source context request",||sent.get());
+                    }
+                    until("actual compact menu Camera click",||compact_menu::fixture_camera(host.0));
+                    eprintln!("CAMERA selection sent through actual menu WebView to native context deferral");
+                } else { start_interactive_picker(doc.clone()); }
+                until("trusted picker opens and projects geometry",||region::fixture_picker("full").is_some_and(|(w,_)| unsafe{GetForegroundWindow()}==w));
+                let (window,_)=region::fixture_picker("full").unwrap();
+                if n==3 {
+                    let mut y=0.0;
+                    let until_at=Instant::now()+Duration::from_secs(3);
+                    while y<=0.0 && Instant::now()<until_at {
+                        event(window,WM_MOUSEWHEEL,(300,220),(((-120_i16) as u16 as u32)<<16) as usize);
+                        let changed=Rc::new(Cell::new(None));let got=changed.clone();
+                        let cb=webview2_com::ExecuteScriptCompletedHandler::create(Box::new(move |hr,v| {
+                            got.set(Some(if hr.is_ok(){v.parse::<f64>().unwrap_or_default()}else{0.0}));
+                            Ok(())
+                        }));
+                        unsafe {view.webview().ExecuteScript(w!("window.scrollY"),&cb)}.unwrap();
+                        until("owned wheel document readback",||changed.get().is_some());
+                        y=changed.get().unwrap_or_default();
+                    }
+                    assert!(y>0.0,"native wheel did not scroll owned source");
+                    eprintln!("Actual synthetic source scrollY={y}");
+                }
+                if n==2||n==3 {
+                    // Exercises actual native input handling and capture ownership on only this HWND.
+                    event(window,WM_LBUTTONDOWN,(90,125),1);
+                    event(window,WM_MOUSEMOVE,(340,265),1);
+                    event(window,WM_LBUTTONUP,(340,265),0);
+                    until("selection exposes area actions",||region::fixture_picker("again").is_some());
+                    if n==2 {
+                        let (_,point)=region::fixture_picker("again").unwrap();
+                        event(window,WM_LBUTTONDOWN,point,1);event(window,WM_LBUTTONUP,point,0);
+                        until("reselect removes native area buttons",||region::fixture_picker("again").is_none()&&region::fixture_picker("full").is_some());
+                        event(window,WM_LBUTTONDOWN,(125,135),1);event(window,WM_MOUSEMOVE,(400,310),1);
+                        event(window,WM_LBUTTONUP,(400,310),0);
+                        until("replacement selection",||region::fixture_picker("save").is_some());
+                    }
+                }
+                if n==4 {
+                    event(window,WM_KEYDOWN,(0,0),27);
+                    until("Esc closes without output",||doc.picker.get()==PickerPhase::Closed || region::fixture_picker("full").is_none());
+                } else {
+                    let (_,point)=region::fixture_picker(button).unwrap();
+                    event(window,WM_LBUTTONDOWN,point,1);event(window,WM_LBUTTONUP,point,0);
+                    until(button,||output.borrow().len()==n+1);
+                    let outputs=output.borrow();
+                    let (copy,len,bytes)=&outputs[n];
+                    assert_eq!(*copy,button=="copy");
+                    assert!(png_is_bounded(bytes));
+                    let mut png=png::Decoder::new(std::io::Cursor::new(bytes)).read_info().unwrap();
+                    let mut pixels=vec![0;png.output_buffer_size().unwrap()];
+                    let info=png.next_frame(&mut pixels).unwrap();
+                    if n<2 {
+                        assert!(info.width>=700);
+                        assert!(info.height>=400);
+                        if n==1 {assert!(info.height>=1000);}
+                    } else {
+                        assert!((200..=350).contains(&info.width));
+                        assert!((100..=220).contains(&info.height));
+                    }
+                    assert!(pixels[..info.buffer_size()].chunks_exact(match info.color_type {
+                        png::ColorType::Rgb=>3,png::ColorType::Rgba=>4,_=>panic!("unexpected PNG color format"),
+                    }).any(|p|p[..3]==[0x35,0xa4,0xbc]),"synthetic fill color absent");
+                    std::fs::write(tmp.path().join(format!("{button}.png")),bytes).unwrap();
+                    eprintln!("Owned capture {button}: {len} PNG bytes, exact synthetic source; test mock sink only");
+                }
+            }
+            assert_eq!(output.borrow().len(),4);
+        }
+        unsafe {CoUninitialize()};
+    }
+
     use super::*;
 
     #[test]

@@ -1,7 +1,11 @@
 //! A short-lived owned native popup covering one WebView's viewport. It
 //! accepts only platform pointer input; it never asks the page for a selection.
 use super::{MenuDocument, PickerArea, PickerChoice, PickerMetrics, SinkKind};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+#[path = "windows_picker_composition.rs"]
+mod picker_composition;
+use picker_composition::{Frame, Surface};
 use std::collections::HashMap;
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
@@ -21,7 +25,7 @@ use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetCapture, GetFocus, GetKeyState, ReleaseCapture, SetActiveWindow, SetCapture, SetFocus,
-    VK_ESCAPE, VK_SHIFT,
+    TrackMouseEvent, TRACKMOUSEEVENT, TME_LEAVE, VK_ESCAPE, VK_SHIFT,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, GetClientRect, GetForegroundWindow, GetWindow,
@@ -31,12 +35,13 @@ use windows::Win32::UI::WindowsAndMessaging::{
     SWP_NOSIZE, SWP_SHOWWINDOW, ULW_ALPHA, WM_APP, WM_CANCELMODE, WM_CAPTURECHANGED, WM_ERASEBKGND,
     WM_KEYDOWN, WM_KILLFOCUS, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEHWHEEL, WM_MOUSEMOVE,
     WM_MOUSEWHEEL, WM_NCDESTROY, WM_NCHITTEST, WM_PAINT, WM_RBUTTONDOWN, WM_TIMER, WNDCLASSW,
-    WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT, WS_POPUP,
+    WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT, WS_POPUP,
 };
 const CLASS: PCWSTR = w!("AetherCaptureRegionNative");
 const OPEN: u32 = WM_APP + 73;
 const DEADLINE: Duration = Duration::from_secs(30);
 const TIMER: usize = 1;
+const STARTUP_TIMER: usize = 2;
 
 type Point = (i32, i32);
 
@@ -81,8 +86,30 @@ struct Picker {
     to: Option<Point>,
     scale: u32,
     interactive: Option<Interactive>,
+    visual: Option<PickerVisual>,
 }
 
+struct PickerVisual {
+    alive: Rc<Cell<bool>>,
+    surface: Option<Rc<Surface>>,
+    loaded: bool,
+    inflight: bool,
+    wanted: Option<String>,
+    revision: u32,
+    frame: Option<Frame>,
+    pressed: Option<(u32, PickerButton)>,
+}
+impl Drop for PickerVisual {
+    fn drop(&mut self) { self.alive.set(false); }
+}
+impl PickerVisual {
+    fn new() -> Self {
+        Self {
+            alive: Rc::new(Cell::new(true)), surface: None, loaded: false, inflight: false,
+            wanted: None, revision: 0, frame: None, pressed: None,
+        }
+    }
+}
 thread_local! {
     static PICKERS: RefCell<HashMap<isize, Picker>> = RefCell::new(HashMap::new());
 }
@@ -1147,10 +1174,101 @@ fn draw_interactive(window: HWND) -> Option<bool> {
         let picker = all.get(&key(window))?;
         Some((picker.bounds, picker.scale, picker.interactive.clone()?))
     })?;
-    Some(
-        render_interactive(snapshot.0, snapshot.1, &snapshot.2)
-            .is_some_and(|target| submit_layer(window, &target)),
-    )
+    let _ = snapshot;
+    update_visual(window);
+    Some(true)
+}
+
+
+fn start_visual(window: HWND) -> bool {
+    let snapshot = PICKERS.with(|all| {
+        let all = all.borrow();
+        let picker = all.get(&key(window))?;
+        Some((picker.started, picker.document.controller.clone(), size(picker.bounds),
+            picker.visual.as_ref()?.alive.clone()))
+    });
+    let Some((started, controller, (w, h), live)) = snapshot else { return false; };
+    let bounds = r(0, 0, w as i32, h as i32);
+    Surface::start(window, bounds, &controller, live, move |surface| {
+        let Some(surface) = surface.map(Rc::new) else {
+            if PICKERS.with(|all| all.borrow().get(&key(window)).is_some_and(|p| p.started == started)) {
+                finish_interactive(window, None);
+            }
+            return;
+        };
+        let installed = PICKERS.with(|all| {
+            let mut all = all.borrow_mut();
+            all.get_mut(&key(window)).filter(|p| p.started == started)
+                .and_then(|p| p.visual.as_mut()).map(|v| v.surface = Some(surface.clone())).is_some()
+        });
+        if !installed { return; }
+        let waiting = surface.load(move |ok| {
+            let matched = PICKERS.with(|all| {
+                let mut all = all.borrow_mut();
+                all.get_mut(&key(window)).filter(|p| p.started == started)
+                    .and_then(|p| p.visual.as_mut()).map(|v| v.loaded = ok).is_some()
+            });
+            if !matched { return; }
+            let _ = unsafe { KillTimer(Some(window), STARTUP_TIMER) };
+            if !ok || unsafe { PostMessageW(Some(window), OPEN, WPARAM(0), LPARAM(0)) }.is_err() {
+                finish_interactive(window, None);
+            } else {
+                update_visual(window);
+            }
+        });
+        if waiting.is_err() { finish_interactive(window, None); }
+    }).is_ok()
+}
+
+fn update_visual(window: HWND) {
+    let dispatch = PICKERS.with(|all| {
+        let mut all = all.borrow_mut();
+        let picker = all.get_mut(&key(window))?;
+        let ui = picker.interactive.as_ref()?;
+        let v = picker.visual.as_mut()?;
+        if !v.loaded { return None; }
+        let surface = v.surface.clone()?;
+        let area = ui.metrics.zip(ui.area(4.0)).map(|(m, area)| serde_json::json!({
+            "x": area.left-m.x, "y": area.top-m.y, "w": area.width, "h": area.height,
+        })).unwrap_or_else(|| serde_json::json!({"x":0,"y":0,"w":0,"h":0}));
+        let has_box = ui.area(CLICK_FLOOR).is_some() && !ui.settling;
+        let kb = match ui.keyboard { None=>"", Some(PickerButton::Copy)=>"copy", Some(PickerButton::Save)=>"save", Some(PickerButton::Again)=>"again", Some(PickerButton::Full)=>"full", Some(PickerButton::Visible)=>"visible", Some(PickerButton::Cancel)=>"cancel-top" };
+        let state = format!("{area},{},{has_box},\"{kb}\"", ui.dragging);
+        if v.wanted.as_deref() == Some(&state) && v.frame.is_some() { return None; }
+        if v.inflight {
+            if v.wanted.as_deref() != Some(&state) {
+                v.wanted = None;
+                v.frame = None;
+                v.pressed = None;
+            }
+            return None;
+        }
+        v.wanted = Some(state.clone());
+        v.revision = v.revision.checked_add(1)?;
+        v.frame = None;
+        v.pressed = None;
+        v.inflight = true;
+        Some((surface, picker.started, size(picker.bounds), state, v.revision))
+    });
+    let Some((surface, started, (w,h), state, revision)) = dispatch else { return; };
+    let script = format!("window.nativePickerFrame({revision},{state})");
+    let sent = surface.render(&script, move |json| {
+        let (refresh, invalid) = PICKERS.with(|all| {
+            let mut all = all.borrow_mut();
+            let Some(v) = all.get_mut(&key(window)).filter(|p| p.started == started)
+                .and_then(|p| p.visual.as_mut()).filter(|v| v.revision == revision) else { return (false, false); };
+            v.inflight = false;
+            if v.wanted.as_deref() == Some(&state) {
+                v.frame = json.and_then(|s| Frame::parse(&s, revision, w as i32, h as i32));
+                (false, v.frame.is_none())
+            } else { (true, false) }
+        });
+        if invalid { finish_interactive(window, None); }
+        else if refresh { update_visual(window); }
+    });
+    if sent.is_err() {
+        finish_interactive(window, None);
+    }
 }
 
 fn refresh_metrics(window: HWND, started: Instant) {
@@ -1346,7 +1464,7 @@ fn interactive_event(window: HWND, event: u32, wparam: WPARAM, lparam: LPARAM) -
     if !has {
         return false;
     }
-    let invalidate = || {
+    let invalidate = || { update_visual(window);
         let _ = unsafe { InvalidateRect(Some(window), None, false) };
     };
     match event {
@@ -1368,16 +1486,11 @@ fn interactive_event(window: HWND, event: u32, wparam: WPARAM, lparam: LPARAM) -
                 if ui.settling {
                     return false;
                 }
-                ui.pressed = pick_control(picker.bounds, ui, picker.scale, ui.pointer);
-                if ui.pressed.is_some() {
-                    return false;
-                }
-                let chrome = layout(picker.bounds, ui, picker.scale);
-                if contains(chrome.top, ui.pointer)
-                    || chrome
-                        .actions
-                        .is_some_and(|panel| contains(panel, ui.pointer))
-                {
+                let Some(visual) = picker.visual.as_mut() else { return false; };
+                visual.pressed = None;
+                let Some(frame) = visual.frame.as_ref() else { return false; };
+                if let Some(hit) = frame.hit(visual.revision, ui.pointer) {
+                    visual.pressed = hit.map(|button| (visual.revision, button));
                     return false;
                 }
                 let Some(point) = ui.page_point(picker.bounds, ui.pointer) else {
@@ -1410,15 +1523,29 @@ fn interactive_event(window: HWND, event: u32, wparam: WPARAM, lparam: LPARAM) -
                 ui.hover = if ui.dragging {
                     None
                 } else {
-                    pick_control(picker.bounds, ui, picker.scale, ui.pointer)
+                    picker.visual.as_ref().and_then(|v| v.frame.as_ref()
+                        .and_then(|f| f.hit(v.revision, ui.pointer)).flatten())
                 };
                 ui.hover.is_some()
             });
+            let surface = PICKERS.with(|all| all.borrow().get(&key(window))
+                .and_then(|p| p.visual.as_ref()?.surface.clone()));
+            if let Some(surface) = surface {
+                let mut track = TRACKMOUSEEVENT { cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
+                    dwFlags: TME_LEAVE, hwndTrack: window, dwHoverTime: 0 };
+                let _ = unsafe { TrackMouseEvent(&mut track) };
+                surface.hover(Some(client_point(lparam)));
+            }
             let cursor = if hover { IDC_ARROW } else { IDC_CROSS };
             if let Ok(cursor) = unsafe { LoadCursorW(None, cursor) } {
                 let _ = unsafe { SetCursor(Some(cursor)) };
             }
             invalidate();
+        }
+        0x02a3 => { // WM_MOUSELEAVE
+            let surface = PICKERS.with(|all| all.borrow().get(&key(window))
+                .and_then(|p| p.visual.as_ref()?.surface.clone()));
+            if let Some(surface) = surface { surface.hover(None); }
         }
         WM_LBUTTONUP => {
             if !active_picker(window) {
@@ -1442,8 +1569,12 @@ fn interactive_event(window: HWND, event: u32, wparam: WPARAM, lparam: LPARAM) -
                     }
                     return None;
                 }
-                let hit = pick_control(picker.bounds, ui, picker.scale, ui.pointer);
-                ui.pressed.take().filter(|b| Some(*b) == hit)
+                let visual = picker.visual.as_mut()?;
+                let (rev, button) = visual.pressed.take()?;
+                if rev != visual.revision || visual.frame.as_ref()?.hit(rev, ui.pointer) != Some(Some(button)) {
+                    return None;
+                }
+                Some(button)
             });
             if unsafe { GetCapture() } == window {
                 let _ = unsafe { ReleaseCapture() };
@@ -1473,6 +1604,11 @@ fn interactive_event(window: HWND, event: u32, wparam: WPARAM, lparam: LPARAM) -
             request_scroll(window);
         }
         WM_TIMER => {
+            if wparam.0 == STARTUP_TIMER {
+                let _ = unsafe { KillTimer(Some(window), STARTUP_TIMER) };
+                finish_interactive(window, None);
+                return true;
+            }
             if !active_picker(window) {
                 finish_interactive(window, None);
             } else {
@@ -1486,11 +1622,9 @@ fn interactive_event(window: HWND, event: u32, wparam: WPARAM, lparam: LPARAM) -
                 let mut all = all.borrow_mut();
                 if let Some(picker) = all.get_mut(&key(window)) {
                     if let Some(ui) = &mut picker.interactive {
-                        let mut order: Vec<_> = layout(picker.bounds, ui, picker.scale)
-                            .controls
-                            .into_iter()
-                            .map(|control| control.action)
-                            .collect();
+                        let mut order: Vec<_> = picker.visual.as_ref()
+                            .and_then(|v| v.frame.as_ref())
+                            .map(Frame::keyboard_order).unwrap_or_default();
                         if order.iter().filter(|b| **b == PickerButton::Cancel).count() > 1 {
                             order.pop();
                         }
@@ -1511,8 +1645,10 @@ fn interactive_event(window: HWND, event: u32, wparam: WPARAM, lparam: LPARAM) -
             let action = PICKERS.with(|all| {
                 all.borrow()
                     .get(&key(window))
-                    .and_then(|p| p.interactive.as_ref())
-                    .and_then(|ui| ui.keyboard)
+                    .and_then(|p| {
+                        let button = p.interactive.as_ref()?.keyboard?;
+                        p.visual.as_ref()?.frame.as_ref()?.keyboard_order().contains(&button).then_some(button)
+                    })
             });
             activate_interactive(window, action);
             invalidate();
@@ -1929,7 +2065,7 @@ fn open_picker(document: MenuDocument, destination: SinkKind, interactive: bool)
     // Use a modeless top-level popup owned by the exact Aether window.
     let window = unsafe {
         CreateWindowExW(
-            WS_EX_LAYERED | WS_EX_TOOLWINDOW,
+            (if interactive { WS_EX_NOREDIRECTIONBITMAP } else { WS_EX_LAYERED }) | WS_EX_TOOLWINDOW,
             CLASS,
             w!(""),
             WS_POPUP,
@@ -1967,12 +2103,16 @@ fn open_picker(document: MenuDocument, destination: SinkKind, interactive: bool)
                     dpi => dpi.clamp(72, 384),
                 },
                 interactive: interactive.then(Interactive::default),
+                visual: interactive.then(PickerVisual::new),
             },
         );
     });
-    if interactive && draw_interactive(window) != Some(true) {
-        finish_interactive(window, None);
-        return None;
+    if interactive {
+        if unsafe { SetTimer(Some(window), STARTUP_TIMER, 3500, None) } == 0 || !start_visual(window) {
+            finish_interactive(window, None);
+            return None;
+        }
+        return Some(());
     }
     // The native context menu finishes before this overlay accepts focus.
     if unsafe { PostMessageW(Some(window), OPEN, WPARAM(0), LPARAM(0)) }.is_err() {
@@ -2322,4 +2462,18 @@ mod tests {
             }
         }
     }
+}
+
+#[cfg(test)]
+pub(super) fn fixture_picker(target: &str) -> Option<(HWND, (i32, i32))> {
+    PICKERS.with(|all| {
+        let all=all.borrow();
+        let (hwnd,p)=all.iter().next()?;
+        let v=p.visual.as_ref()?;
+        let f=v.frame.as_ref()?;
+        let target= match target { "full"=>PickerButton::Full, "visible"=>PickerButton::Visible,
+            "save"=>PickerButton::Save, "copy"=>PickerButton::Copy, "again"=>PickerButton::Again,
+            "cancel"=>PickerButton::Cancel, _=>return None };
+        Some((HWND(*hwnd as *mut _),f.center(target)?))
+    })
 }

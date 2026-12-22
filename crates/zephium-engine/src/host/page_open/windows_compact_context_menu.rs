@@ -27,6 +27,7 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 const CLASS: PCWSTR = w!("AetherCompactPageMenuNative");
 const OPEN: u32 = WM_APP + 81;
 const CLOSE: u32 = WM_APP + 82;
+const TRUSTED_CHOICE: u32 = WM_APP + 83;
 const TIMER: usize = 1;
 const HOVER_TIMER: usize = 2;
 const WIDTH: i32 = 240;
@@ -107,6 +108,8 @@ struct Popup {
     local: POINT,
     area: RECT,
     controls: Vec<HWND>,
+    browser: RefCell<Option<wry::WebView>>,
+    trusted_choice: Rc<Cell<Option<usize>>>,
     rows: Vec<Row>,
     fresh: Box<dyn Fn() -> bool>,
     done: RefCell<Option<Completion>>,
@@ -127,6 +130,48 @@ fn popup(hwnd: HWND) -> Option<Rc<Popup>> {
             .filter(|(window, _)| *window == hwnd)
             .map(|(_, p)| p.clone())
     })
+}
+
+struct TrustedHost(HWND);
+impl raw_window_handle::HasWindowHandle for TrustedHost {
+    fn window_handle(&self) -> Result<raw_window_handle::WindowHandle<'_>, raw_window_handle::HandleError> {
+        let raw = std::num::NonZeroIsize::new(self.0.0 as isize).ok_or(raw_window_handle::HandleError::Unavailable)?;
+        Ok(unsafe { raw_window_handle::WindowHandle::borrow_raw(raw_window_handle::Win32WindowHandle::new(raw).into()) })
+    }
+}
+
+fn original_webview(hwnd: HWND, result: Rc<Cell<Option<usize>>>) -> wry::Result<wry::WebView> {
+    use wry::dpi::{LogicalPosition, LogicalSize};
+    const INTERNAL: &str = "aether-menu://localhost/index.html";
+    const WINDOWS: &str = "http://aether-menu.localhost/index.html";
+    wry::WebViewBuilder::new()
+        .with_custom_protocol("aether-menu".into(), |_, request| {
+            let valid = request.method() == wry::http::Method::GET && matches!(request.uri().to_string().as_str(), INTERNAL | WINDOWS);
+            wry::http::Response::builder().status(if valid { 200 } else { 404 }).header("Content-Type", "text/html; charset=utf-8").header("Cache-Control", "no-store").body(std::borrow::Cow::Borrowed(if valid { include_bytes!("windows_original_context_menu.html").as_slice() } else { &[] })).expect("static menu response")
+        })
+        .with_url(INTERNAL)
+        .with_incognito(true)
+        .with_transparent(true)
+        .with_background_color((0, 0, 0, 0))
+        .with_bounds(wry::Rect { position: LogicalPosition::new(0., 0.).into(), size: LogicalSize::new(240., 90.).into() })
+        .with_devtools(false)
+        .with_navigation_handler(|url| matches!(url.as_str(), INTERNAL | WINDOWS))
+        .with_new_window_req_handler(|_, _| wry::NewWindowResponse::Deny)
+        .with_permission_handler(|_| wry::PermissionResponse::Deny)
+        .with_download_policy(wry::DownloadPolicy::DenyWithoutMetadata)
+        .with_page_close_policy(wry::PageClosePolicy::Ignore)
+        .with_ipc_handler(move |message| {
+            if message.uri().to_string() != WINDOWS { return; }
+            let choice = match message.body().as_str() {
+                "0" => 1, "1" => 2, "2" => 3, "3" => 4, "4" => 5, "cancel" => 0,
+                _ => return,
+            };
+            if result.get().is_none() {
+                result.set(Some(choice));
+                let _ = unsafe { PostMessageW(Some(hwnd), TRUSTED_CHOICE, WPARAM(0), LPARAM(0)) };
+            }
+        })
+        .build_as_child(&TrustedHost(hwnd))
 }
 
 fn exclusive(hwnd: HWND, popup: &Popup) -> bool {
@@ -197,6 +242,7 @@ fn finish(hwnd: HWND, pressed: Option<usize>) {
     let was_foreground = unsafe { GetForegroundWindow() == hwnd };
     let _ = unsafe { KillTimer(Some(hwnd), TIMER) };
     let _ = unsafe { KillTimer(Some(hwnd), HOVER_TIMER) };
+    p.browser.borrow_mut().take();
     let destroyed = unsafe { DestroyWindow(hwnd) }.is_ok();
     if destroyed && was_foreground {
         let after = unsafe { GetForegroundWindow() };
@@ -345,7 +391,10 @@ unsafe extern "system" fn procedure(hwnd: HWND, message: u32, w: WPARAM, l: LPAR
                     {
                         finish(hwnd, None);
                     } else {
-                        let _ = unsafe { SetFocus(Some(hwnd)) };
+                        match original_webview(hwnd, p.trusted_choice.clone()) {
+                            Ok(webview) if exclusive(hwnd, &p) => { let _ = webview.focus(); *p.browser.borrow_mut() = Some(webview); }
+                            _ => finish(hwnd, None),
+                        }
                     }
                 }
             }
@@ -363,6 +412,11 @@ unsafe extern "system" fn procedure(hwnd: HWND, message: u32, w: WPARAM, l: LPAR
                 {
                     let _ = unsafe { KillTimer(Some(hwnd), HOVER_TIMER) };
                 }
+            }
+        }
+        TRUSTED_CHOICE => {
+            if let Some(choice) = p.as_ref().filter(|p| p.browser.borrow().is_some()).and_then(|p| p.trusted_choice.take()) {
+                finish(hwnd, choice.checked_sub(1).filter(|i| *i <= INSPECT));
             }
         }
         CLOSE | WM_CLOSE | WM_CANCELMODE => finish(hwnd, None),
@@ -400,7 +454,7 @@ unsafe extern "system" fn procedure(hwnd: HWND, message: u32, w: WPARAM, l: LPAR
             let mut paint = PAINTSTRUCT::default();
             let dc = unsafe { BeginPaint(hwnd, &mut paint) };
             if let Some(p) = p {
-                paint_surface(hwnd, dc, &p);
+                if !p.controls.is_empty() { paint_surface(hwnd, dc, &p); }
             }
             let _ = unsafe { EndPaint(hwnd, &paint) };
         }
@@ -642,7 +696,7 @@ pub(super) fn open(
         }
         let dpi = unsafe { GetDpiForWindow(doc.owner) }.clamp(96, 480);
         let visual = visual::Visual::load(dpi)?;
-        let (window, controls) = create(doc.owner, dpi, &rows)?;
+        let (window, controls) = create(doc.owner, dpi, &[])?;
         if !doc.same_live_document() {
             let _ = unsafe { DestroyWindow(window) };
             return None;
@@ -671,6 +725,8 @@ pub(super) fn open(
             local: click,
             area: monitor.rcWork,
             controls,
+            browser: RefCell::new(None),
+                trusted_choice: Rc::new(Cell::new(None)),
             rows,
             fresh: Box::new(move || fresh.same_visible_document()),
             done: RefCell::new(Some(done)),
@@ -853,6 +909,8 @@ mod tests {
                     bottom: 480,
                 },
                 controls,
+                browser: RefCell::new(None),
+                trusted_choice: Rc::new(Cell::new(None)),
                 rows,
                 fresh: Box::new(|| false),
                 done: RefCell::new(None),
@@ -896,6 +954,136 @@ mod tests {
             drop(overlay);
         }
         assert_eq!(profiles[0], profiles[1]);
+        unsafe { CoUninitialize() };
+    }
+
+    #[test]
+    #[ignore = "requires Windows WebView2; synthetic app-owned surface, no user profile"]
+    fn original_trusted_menu_webview_round_trips_fixed_action() {
+        use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED};
+        unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }.ok().unwrap();
+        {
+            let offscreen = unsafe { GetSystemMetrics(SM_XVIRTUALSCREEN) + GetSystemMetrics(SM_CXVIRTUALSCREEN) + 128 };
+            let host = FixtureHost(unsafe { CreateWindowExW(
+                WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, w!("STATIC"), w!("Synthetic original menu"),
+                WS_POPUP, offscreen, 0, 240, 90, None, None, None, None
+            ) }.unwrap());
+            assert!(!unsafe { ShowWindow(host.0, SW_SHOWNOACTIVATE) }.as_bool());
+            let result = Rc::new(Cell::new(None));
+            let view = original_webview(host.0, result.clone()).unwrap();
+            let ready = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+            pump_until(|| {
+                if ready.load(std::sync::atomic::Ordering::Relaxed) { return true; }
+                let observed = ready.clone();
+                let _ = view.evaluate_script_with_callback("document.querySelectorAll('[data-aether-ctx-menu] button').length", move |s| { if s == "5" { observed.store(true, std::sync::atomic::Ordering::Relaxed); } });
+                false
+            });
+            eprintln!("synthetic menu DOM ready: 5 controls");
+            // The fixture invokes only its own isolated view; production actions
+            // still require the existing foreground and current document checks.
+            for (index, action) in ["0", "1", "2", "3", "4", "cancel"].into_iter().enumerate() {
+                view.evaluate_script(&format!("window.ipc.postMessage('{action}')")).unwrap();
+                let expected = if index == 5 { 0 } else { index + 1 };
+                pump_until(|| result.get() == Some(expected));
+                assert_eq!(result.take(), Some(expected));
+            }
+        }
+        unsafe { CoUninitialize() };
+    }
+
+
+    #[test]
+    #[ignore = "synthetic offscreen DComp, no desktop capture"]
+    fn isolated_picker_composition_only() {
+        use std::cell::RefCell;
+        use webview2_com::Microsoft::Web::WebView2::Win32::*;
+        use webview2_com::{CreateCoreWebView2CompositionControllerCompletedHandler, ExecuteScriptCompletedHandler};
+        use windows::Win32::Graphics::DirectComposition::*;
+        use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED};
+        use windows_core::{HSTRING, IUnknown, Interface};
+        use wry::WebViewExtWindows;
+        unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }.ok().unwrap();
+        {
+            let offscreen = unsafe { GetSystemMetrics(SM_XVIRTUALSCREEN) + GetSystemMetrics(SM_CXVIRTUALSCREEN) + 128 };
+            let foreground = unsafe { GetForegroundWindow() };
+            let host = FixtureHost(unsafe { CreateWindowExW(
+                WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW, w!("STATIC"), w!("Synthetic picker owner"),
+                WS_POPUP, offscreen, 0, 640, 360, None, None, None, None
+            ) }.expect("owner"));
+            let popup = FixtureHost(unsafe { CreateWindowExW(
+                WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_NOREDIRECTIONBITMAP,
+                w!("STATIC"), w!("Synthetic DComp picker"),
+                WS_POPUP, offscreen, 0, 640, 360, Some(host.0), None, None, None
+            ) }.expect("popup"));
+            unsafe { let _ = ShowWindow(host.0, SW_SHOWNOACTIVATE); let _ = ShowWindow(popup.0, SW_SHOWNOACTIVATE); }
+            // The inert Wry instance supplies an isolated environment only. The
+            // picker itself is rendered by the separate composition controller.
+            let seed = original_webview(host.0, Rc::new(Cell::new(None))).expect("isolated environment");
+            let env: ICoreWebView2Environment3 = seed.environment().cast().unwrap();
+            let result = Rc::new(RefCell::new(None));
+            let got = result.clone();
+            let callback = CreateCoreWebView2CompositionControllerCompletedHandler::create(Box::new(move |hr, c| {
+                *got.borrow_mut() = Some(hr.map(|()| c.unwrap()));
+                Ok(())
+            }));
+            unsafe { env.CreateCoreWebView2CompositionController(popup.0, &callback) }.expect("create dispatch");
+            pump_until(|| result.borrow().is_some());
+            let cc = result.borrow_mut().take().unwrap().expect("composition controller");
+            let ctrl: ICoreWebView2Controller = cc.cast().unwrap();
+            let ctrl2: ICoreWebView2Controller2 = ctrl.cast().unwrap();
+            let desktop: IDCompositionDesktopDevice =
+                unsafe { DCompositionCreateDevice3(None::<&IUnknown>) }.expect("DComp desktop");
+            let dev: IDCompositionDevice3 = desktop.cast().unwrap();
+            let target = unsafe { desktop.CreateTargetForHwnd(popup.0, true) }.expect("DComp target");
+            let visual = unsafe { dev.CreateVisual() }.expect("DComp visual");
+            let clip = unsafe { dev.CreateRectangleClip() }.unwrap();
+            let vw = RECT { left: 0, top: 0, right: 640, bottom: 360 };
+            unsafe {
+                clip.SetLeft2(0.0).unwrap(); clip.SetTop2(0.0).unwrap();
+                clip.SetRight2(640.0).unwrap(); clip.SetBottom2(360.0).unwrap();
+                visual.SetClip(&clip).expect("DComp clip");
+                target.SetRoot(&visual).unwrap();
+                cc.SetRootVisualTarget(&visual).unwrap();
+                ctrl2.SetDefaultBackgroundColor(COREWEBVIEW2_COLOR { A: 0, R: 0, G: 0, B: 0 }).expect("alpha");
+                ctrl.SetBounds(vw).unwrap();
+                ctrl.SetIsVisible(true).unwrap();
+                dev.Commit().expect("DComp commit");
+                dev.WaitForCommitCompletion().expect("DComp commit receipt");
+            }
+            let core = unsafe { ctrl.CoreWebView2().unwrap() };
+            unsafe { core.NavigateToString(&HSTRING::from(include_str!("windows_original_capture_picker.html"))).unwrap() };
+            let js = |s: &str| {
+                let stash = Rc::new(RefCell::new(None));
+                let got = stash.clone();
+                let cb = ExecuteScriptCompletedHandler::create(Box::new(move |hr, value| {
+                    *got.borrow_mut() = Some(hr.map(|()| value));
+                    Ok(())
+                }));
+                unsafe { core.ExecuteScript(&HSTRING::from(s), &cb) }.unwrap();
+                pump_until(|| stash.borrow().is_some());
+                let answer = stash.borrow_mut().take().unwrap().unwrap();
+                answer
+            };
+            pump_until(|| js("typeof renderNativePickerState==='function'") == "true");
+            let _ = js("renderNativePickerState({x:90,y:110,w:320,h:120},false,true);[...document.querySelectorAll('button')].find(e=>e.textContent.includes('Kaydet')).addEventListener('click',e=>{if(e.isTrusted)window.last='save'});");
+            let xy = js("(()=>{const e=[...document.querySelectorAll('button')].find(el=>el.textContent.includes('Kaydet'));const r=e.getBoundingClientRect(); return [Math.floor(r.x+r.width/2),Math.floor(r.y+r.height/2)]})()");
+            let xy: Vec<i32> = serde_json::from_str(&xy).expect("authored native button");
+            let point = POINT { x: xy[0], y: xy[1] };
+            let send = |kind, keys| unsafe { cc.SendMouseInput(kind, keys, 0, point) }.unwrap();
+            send(COREWEBVIEW2_MOUSE_EVENT_KIND_MOVE, COREWEBVIEW2_MOUSE_EVENT_VIRTUAL_KEYS_NONE);
+            pump_until(|| js("[...document.querySelectorAll('button:hover')].some(e=>e.textContent.includes('Kaydet'))") == "true");
+            send(COREWEBVIEW2_MOUSE_EVENT_KIND_LEFT_BUTTON_DOWN, COREWEBVIEW2_MOUSE_EVENT_VIRTUAL_KEYS_LEFT_BUTTON);
+            send(COREWEBVIEW2_MOUSE_EVENT_KIND_LEFT_BUTTON_UP, COREWEBVIEW2_MOUSE_EVENT_VIRTUAL_KEYS_NONE);
+            pump_until(|| js("window.last") == "\"save\"");
+            unsafe { cc.SendMouseInput(COREWEBVIEW2_MOUSE_EVENT_KIND_LEAVE, COREWEBVIEW2_MOUSE_EVENT_VIRTUAL_KEYS_NONE, 0, POINT::default()) }.expect("documented zero-point leave");
+            pump_until(|| js("document.querySelectorAll('button:hover').length") == "0");
+            let mut actual = RECT::default();
+            unsafe { GetWindowRect(popup.0, &mut actual) }.unwrap();
+            assert_eq!((actual.left, actual.top, actual.right, actual.bottom), (offscreen, 0, offscreen+640,360));
+            assert_eq!(unsafe { GetForegroundWindow() }, foreground);
+            unsafe { ctrl.Close() }.unwrap();
+            eprintln!("DComp alpha=0, exact clip/rect, owned positive hover/click/leave, unchanged foreground; no desktop pixel read");
+        }
         unsafe { CoUninitialize() };
     }
 
@@ -1006,4 +1194,25 @@ mod tests {
             .write_image_data(&rgb)
             .unwrap();
     }
+}
+
+#[cfg(test)]
+pub(super) fn fixture_camera(owner: HWND) -> bool {
+    use wry::WebViewExtWindows;
+    let state=OPEN_MENU.with(|s| s.borrow().as_ref().cloned());
+    let Some((window,p))=state.filter(|(win,p)| p.owner==owner && exclusive(*win,p)) else {return false;};
+    let h = p.browser.borrow();
+    let Some(browser)=h.as_ref() else {return false;};
+    let core=browser.webview();
+    let registered=webview2_com::ExecuteScriptCompletedHandler::create(Box::new(move |hr,j| {
+        if hr.is_err() || unsafe{GetForegroundWindow()}!=window { return Ok(()); }
+        let Ok([x,y])=serde_json::from_str::<[f64;2]>(&j) else {return Ok(());};
+        for kind in ["mousePressed","mouseReleased"] {
+            let callback=webview2_com::CallDevToolsProtocolMethodCompletedHandler::create(Box::new(|hr,_|hr));
+            let body=windows_core::HSTRING::from(serde_json::json!({"type":kind,"x":x,"y":y,"button":"left","clickCount":1}).to_string());
+            unsafe{core.CallDevToolsProtocolMethod(w!("Input.dispatchMouseEvent"),&body,&callback)}?;
+        }
+        Ok(())
+    }));
+    unsafe{browser.webview().ExecuteScript(w!("(()=>{const b=document.querySelectorAll('[data-aether-ctx-menu] button')[3];if(!b||b.disabled)return null;const r=b.getBoundingClientRect();return [r.x+r.width/2,r.y+r.height/2]})()"),&registered)}.is_ok()
 }
