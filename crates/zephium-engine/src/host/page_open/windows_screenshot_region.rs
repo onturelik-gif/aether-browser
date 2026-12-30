@@ -1229,9 +1229,15 @@ fn update_visual(window: HWND) {
         let v = picker.visual.as_mut()?;
         if !v.loaded { return None; }
         let surface = v.surface.clone()?;
+        // The source and picker WebViews can have different CSS viewport sizes.
         let area = ui.metrics.zip(ui.area(4.0)).map(|(m, area)| serde_json::json!({
-            "x": area.left-m.x, "y": area.top-m.y, "w": area.width, "h": area.height,
-        })).unwrap_or_else(|| serde_json::json!({"x":0,"y":0,"w":0,"h":0}));
+            "x": (area.left - m.x) / m.width,
+            "y": (area.top - m.y) / m.height,
+            "w": area.width / m.width,
+            "h": area.height / m.height,
+            "width": area.width,
+            "height": area.height,
+        })).unwrap_or_else(|| serde_json::json!({"x":0,"y":0,"w":0,"h":0,"width":0,"height":0}));
         let has_box = ui.area(CLICK_FLOOR).is_some() && !ui.settling;
         let kb = match ui.keyboard { None=>"", Some(PickerButton::Copy)=>"copy", Some(PickerButton::Save)=>"save", Some(PickerButton::Again)=>"again", Some(PickerButton::Full)=>"full", Some(PickerButton::Visible)=>"visible", Some(PickerButton::Cancel)=>"cancel-top" };
         let state = format!("{area},{},{has_box},\"{kb}\"", ui.dragging);
@@ -1502,7 +1508,6 @@ fn interactive_event(window: HWND, event: u32, wparam: WPARAM, lparam: LPARAM) -
                     return false;
                 };
                 ui.set_pointer(picker.bounds, client_point(lparam));
-                ui.keyboard = None;
                 if ui.settling {
                     return false;
                 }
@@ -1516,6 +1521,7 @@ fn interactive_event(window: HWND, event: u32, wparam: WPARAM, lparam: LPARAM) -
                 let Some(point) = ui.page_point(picker.bounds, ui.pointer) else {
                     return false;
                 };
+                ui.keyboard = None;
                 ui.anchor = Some(point);
                 ui.tail = Some(point);
                 ui.dragging = true;

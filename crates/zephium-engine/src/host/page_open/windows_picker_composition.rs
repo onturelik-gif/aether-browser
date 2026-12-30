@@ -104,6 +104,16 @@ impl Drop for Surface {
     }
 }
 impl Surface {
+    #[cfg(test)]
+    pub(in super::super) fn menu_visible(&self) -> bool {
+        let mut visible = windows_core::BOOL::default();
+        unsafe { self.controller.IsVisible(&mut visible) }.unwrap();
+        visible.as_bool()
+    }
+
+    pub(in super::super) fn set_menu_visible(&self, visible: bool) -> bool {
+        unsafe { self.controller.SetIsVisible(visible) }.is_ok()
+    }
     pub(in super::super) fn start(
         hwnd: HWND, bounds: RECT, source: &ICoreWebView2Controller, live: Rc<Cell<bool>>,
         ready: impl FnOnce(Option<Self>) + 'static,

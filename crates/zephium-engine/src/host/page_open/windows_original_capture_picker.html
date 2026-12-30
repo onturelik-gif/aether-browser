@@ -12,7 +12,7 @@ button:active{filter:brightness(.92);box-shadow:inset 0 0 0 100px rgba(255,255,2
       root.appendChild(veil);
 
       var sel = document.createElement('div');
-      sel.style.cssText = 'position:fixed;display:none;border:2px solid #38bdf8;border-radius:4px;box-shadow:0 0 0 99999px rgba(8,12,20,0.48),0 0 22px rgba(56,189,248,0.35);pointer-events:none;';
+      sel.style.cssText = 'position:fixed;display:none;box-sizing:border-box;border:2px solid #38bdf8;border-radius:4px;box-shadow:0 0 0 99999px rgba(8,12,20,0.48),0 0 22px rgba(56,189,248,0.35);pointer-events:none;';
       root.appendChild(sel);
 
       var dimBadge = document.createElement('div');
@@ -57,9 +57,9 @@ button:active{filter:brightness(.92);box-shadow:inset 0 0 0 100px rgba(255,255,2
       actions.appendChild(btnCancel);
       root.appendChild(actions);
 
-      function renderBox(r, dragging, hasBox) {
+      function renderBox(r, dragging, hasBox, width = r.w, height = r.h) {
 
-        if (r.w < 4 || r.h < 4) {
+        if (width < 4 || height < 4) {
           sel.style.display = 'none';
           dimBadge.style.display = 'none';
           veil.style.display = 'block';
@@ -76,7 +76,7 @@ button:active{filter:brightness(.92);box-shadow:inset 0 0 0 100px rgba(255,255,2
         sel.style.height = Math.round(r.h) + 'px';
 
         dimBadge.style.display = 'block';
-        dimBadge.textContent = Math.round(r.w) + ' × ' + Math.round(r.h) + ' px';
+        dimBadge.textContent = Math.round(width) + ' × ' + Math.round(height) + ' px';
         var bx = Math.min(Math.max(vx, 8), window.innerWidth - 120);
         var by = Math.min(Math.max(vy - 30, 68), window.innerHeight - 36);
         dimBadge.style.left = Math.round(bx) + 'px';
@@ -98,10 +98,10 @@ document.body.appendChild(root);
 Object.defineProperty(window,"renderNativePickerState",{value:function(r,dragging,hasBox){renderBox(r,dragging,hasBox)}});
 
 Object.defineProperty(window,"nativePickerFrame",{value:function(revision,r,dragging,hasBox,keyboard){
-  renderBox(r,dragging,hasBox);
+  const w=window.innerWidth,h=window.innerHeight;
+  renderBox({x:r.x*w,y:r.y*h,w:r.w*w,h:r.h*h},dragging,hasBox,r.width,r.height);
   const visible = [[topBar,"top"],[btnFull,"full"],[btnVis,"visible"],[btnCancelTop,"cancel-top"]];
   if (actions.style.display!=="none") visible.push([actions,"bottom"],[btnCopy,"copy"],[btnSave,"save"],[btnRetry,"again"],[btnCancel,"cancel-bottom"]);
-  const w=window.innerWidth,h=window.innerHeight;
   for (const [node,id] of visible) node.style.outline = id===keyboard ? "2px solid #38bdf8" : "";
   const rows=[];
   for (const [node,id] of visible) {

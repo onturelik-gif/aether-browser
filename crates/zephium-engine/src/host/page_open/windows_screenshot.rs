@@ -17,11 +17,12 @@ use webview2_com::Microsoft::Web::WebView2::Win32::{
     ICoreWebView2Controller, ICoreWebView2Environment9,
 };
 use windows::Win32::Foundation::{GlobalFree, HANDLE, HGLOBAL, HWND, RECT};
+use windows::Win32::Graphics::Gdi::BITMAPINFOHEADER;
 use windows::Win32::System::Com::CoTaskMemFree;
 use windows::Win32::System::DataExchange::{
     CloseClipboard, EmptyClipboard, OpenClipboard, RegisterClipboardFormatW, SetClipboardData,
 };
-use windows::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock};
+use windows::Win32::System::Memory::{GHND, GlobalAlloc, GlobalLock, GlobalUnlock};
 use windows::Win32::UI::Shell::{FOLDERID_Downloads, KF_FLAG_DEFAULT, SHGetKnownFolderPath};
 use windows::Win32::UI::WindowsAndMessaging::{
     GA_ROOT, GetAncestor, GetForegroundWindow, IsIconic, IsWindowVisible,
@@ -298,18 +299,92 @@ impl Drop for ClipboardMemory {
     }
 }
 
+impl ClipboardMemory {
+    fn new(size: usize, fill: impl FnOnce(&mut [u8])) -> Option<Self> {
+        let mem = Self(unsafe { GlobalAlloc(GHND, size) }.ok()?);
+        let dst = unsafe { GlobalLock(mem.0) }.cast::<u8>();
+        if dst.is_null() {
+            return None;
+        }
+        fill(unsafe { std::slice::from_raw_parts_mut(dst, size) });
+        let _ = unsafe { GlobalUnlock(mem.0) };
+        Some(mem)
+    }
+
+    fn publish(mut self, format: u32) -> Option<()> {
+        unsafe { SetClipboardData(format, Some(HANDLE(self.0.0))) }.ok()?;
+        self.0 = HGLOBAL::default(); // The clipboard owns the movable block now.
+        Some(())
+    }
+}
+
+fn clipboard_bitmap(bytes: &[u8]) -> Option<ClipboardMemory> {
+    if !png_is_bounded(bytes) {
+        return None;
+    }
+    let mut decoder = png::Decoder::new(std::io::Cursor::new(bytes));
+    decoder.set_transformations(png::Transformations::normalize_to_color8());
+    decoder.set_limits(png::Limits {
+        bytes: MAX_PIXELS as usize * 5,
+    });
+    let mut reader = decoder.read_info().ok()?;
+    let capacity = reader.output_buffer_size()?;
+    if capacity > MAX_PIXELS as usize * 4 {
+        return None;
+    }
+    let mut decoded = vec![0; capacity];
+    let frame = reader.next_frame(&mut decoded).ok()?;
+    if !capture_size_allowed(frame.width, frame.height)
+        || frame.bit_depth != png::BitDepth::Eight
+        || frame.color_type == png::ColorType::Indexed
+    {
+        return None;
+    }
+    let samples = frame.color_type.samples();
+    let stride = (frame.width as usize * 3).next_multiple_of(4);
+    let header_size = std::mem::size_of::<BITMAPINFOHEADER>();
+    let image_size = stride * frame.height as usize;
+    let header = BITMAPINFOHEADER {
+        biSize: header_size as u32,
+        biWidth: frame.width as i32,
+        biHeight: frame.height as i32,
+        biPlanes: 1,
+        biBitCount: 24,
+        biSizeImage: image_size as u32,
+        ..Default::default()
+    };
+    ClipboardMemory::new(header_size + image_size, |bitmap| {
+        // CF_DIB is a BITMAPINFOHEADER followed by padded, bottom-up BGR rows.
+        let (info, pixels) = bitmap.split_at_mut(header_size);
+        let header = unsafe {
+            std::slice::from_raw_parts(std::ptr::from_ref(&header).cast::<u8>(), header_size)
+        };
+        info.copy_from_slice(header);
+        let rows = decoded[..frame.buffer_size()].chunks_exact(frame.line_size);
+        for (src, dst) in rows.rev().zip(pixels.chunks_exact_mut(stride)) {
+            dst.fill(0);
+            for (src, dst) in src.chunks_exact(samples).zip(dst.chunks_exact_mut(3)) {
+                if samples < 3 {
+                    dst.fill(src[0]);
+                } else {
+                    dst.copy_from_slice(&[src[2], src[1], src[0]]);
+                }
+            }
+        }
+    })
+}
+
 fn copy_png(owner: HWND, bytes: &[u8], authorized: impl Fn() -> bool) -> Option<()> {
+    // CF_DIB is the standard Win32 clipboard format with value 8.
+    const CF_DIB: u32 = 8;
     let format = unsafe { RegisterClipboardFormatW(w!("PNG")) };
-    if format == 0 {
+    let png = (format != 0)
+        .then(|| ClipboardMemory::new(bytes.len(), |mem| mem.copy_from_slice(bytes)))
+        .flatten();
+    let bitmap = clipboard_bitmap(bytes);
+    if png.is_none() && bitmap.is_none() {
         return None;
     }
-    let mut mem = ClipboardMemory(unsafe { GlobalAlloc(GMEM_MOVEABLE, bytes.len()) }.ok()?);
-    let dst = unsafe { GlobalLock(mem.0) }.cast::<u8>();
-    if dst.is_null() {
-        return None;
-    }
-    unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), dst, bytes.len()) };
-    let _ = unsafe { GlobalUnlock(mem.0) };
 
     unsafe { OpenClipboard(Some(owner)) }.ok()?;
     let _guard = ClipboardGuard;
@@ -317,9 +392,9 @@ fn copy_png(owner: HWND, bytes: &[u8], authorized: impl Fn() -> bool) -> Option<
         return None;
     }
     unsafe { EmptyClipboard() }.ok()?;
-    unsafe { SetClipboardData(format, Some(HANDLE(mem.0.0))) }.ok()?;
-    mem.0 = HGLOBAL::default(); // Clipboard owns this movable block now.
-    Some(())
+    let png_published = png.and_then(|memory| memory.publish(format));
+    let bitmap_published = bitmap.and_then(|memory| memory.publish(CF_DIB));
+    png_published.or(bitmap_published)
 }
 
 fn save_png(bytes: &[u8], authorized: impl Fn() -> bool) -> Option<()> {
@@ -1222,6 +1297,30 @@ mod tests {
         header.extend_from_slice(&[8, 6, 0, 0, 0]);
         assert!(png_is_bounded(&header));
         assert!(!png_is_bounded(&header[..16]));
+    }
+
+    #[test]
+    fn native_screenshot_clipboard_bitmap_uses_padded_bottom_up_bgr_rows() {
+        let mut bytes = Vec::new();
+        {
+            let mut encoder = png::Encoder::new(&mut bytes, 1, 2);
+            encoder.set_color(png::ColorType::Rgb);
+            let mut writer = encoder.write_header().unwrap();
+            writer.write_image_data(&[11, 22, 33, 44, 55, 66]).unwrap();
+            writer.finish().unwrap();
+        }
+        assert!(clipboard_bitmap(&bytes[..16]).is_none());
+        let bitmap = clipboard_bitmap(&bytes).unwrap();
+        let address = unsafe { GlobalLock(bitmap.0) }.cast::<BITMAPINFOHEADER>();
+        assert!(!address.is_null());
+        let header = unsafe { address.read() };
+        let pixels = unsafe { address.add(1).cast::<[u8; 8]>().read() };
+        let _ = unsafe { GlobalUnlock(bitmap.0) };
+        assert_eq!(
+            (header.biWidth, header.biHeight, header.biBitCount),
+            (1, 2, 24)
+        );
+        assert_eq!(pixels, [66, 55, 44, 0, 33, 22, 11, 0]);
     }
 
     #[test]

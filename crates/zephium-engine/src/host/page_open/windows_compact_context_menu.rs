@@ -168,11 +168,16 @@ fn finish(hwnd: HWND, pressed: Option<usize>) {
     let dismissed = if p.canvas.ready.get() && p.canvas.live.get() {
         highlight(&p, None);
         let surf = p.canvas.surface.borrow().clone();
-        if let Some(s) = surf {
+        let hidden = surf.is_some_and(|s| {
             s.hover(None);
-        }
+            // The WebView2 input HWND can outlive a hidden composition host.
+            s.set_menu_visible(false)
+        });
         unsafe {
             let _ = ShowWindow(hwnd, SW_HIDE);
+        }
+        if !hidden && p.canvas.live.replace(false) {
+            let _ = unsafe { DestroyWindow(hwnd) };
         }
         if p.canvas.live.get() {
             let old = IDLE.with(|slot| slot.replace(Some((hwnd, p.canvas.clone()))));
@@ -231,6 +236,12 @@ fn start(hwnd: HWND, p: &Popup) {
         return;
     }
     if p.canvas.ready.get() {
+        let surface = p.canvas.surface.borrow().clone();
+        if !surface.is_some_and(|s| s.set_menu_visible(true)) {
+            p.canvas.ready.set(false);
+            finish(hwnd, None);
+            return;
+        }
         show(hwnd, p);
         return;
     }
@@ -879,6 +890,10 @@ mod tests {
             assert_eq!(centers.len(), 5);
             for (i, [x, y]) in centers.into_iter().enumerate() {
                 assert_eq!(hit(96, x as i32, y as i32), Some(i));
+            }
+            for visible in [false, true, false] {
+                assert!(s.set_menu_visible(visible));
+                assert_eq!(s.menu_visible(), visible);
             }
             cache.ready.set(true);
             IDLE.with(|slot| slot.replace(Some((win, cache.clone()))));
